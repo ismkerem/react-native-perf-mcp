@@ -1,7 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { PerfBudgetSchema } from "@react-native-perf-mcp/shared";
 import { z } from "zod";
-import { scanPath } from "./analyzer/scanner.js";
+import {
+  getAndroidPerfSnapshot,
+  measureAndroidColdStart,
+} from "./android/adb.js";
+import { groupFindingsByRule, scanPath } from "./analyzer/scanner.js";
 import { TelemetryStore } from "./telemetry/store.js";
 
 export function createServer(store: TelemetryStore) {
@@ -48,17 +52,31 @@ export function createServer(store: TelemetryStore) {
           .max(100)
           .optional()
           .describe("Maximum number of findings to return (default: 25)"),
+        compact: z
+          .boolean()
+          .optional()
+          .describe(
+            "Group repeated findings by rule to minimize token usage (default: false)",
+          ),
       }),
     },
-    async ({ targetPath, maxFindings }) => {
+    async ({ targetPath, maxFindings, compact }) => {
       try {
         const limit = maxFindings ?? 25;
         const result = await scanPath(targetPath);
-        const payload = {
-          ...result,
-          returnedFindings: Math.min(result.findings.length, limit),
-          findings: result.findings.slice(0, limit),
-        };
+        const payload = compact
+          ? {
+              targetPath: result.targetPath,
+              scannedFiles: result.scannedFiles,
+              truncated: result.truncated,
+              summary: result.summary,
+              groupedFindings: groupFindingsByRule(result.findings),
+            }
+          : {
+              ...result,
+              returnedFindings: Math.min(result.findings.length, limit),
+              findings: result.findings.slice(0, limit),
+            };
         return {
           content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
         };
@@ -182,6 +200,86 @@ export function createServer(store: TelemetryStore) {
       return {
         content: [{ type: "text", text: "Live telemetry buffer cleared." }],
       };
+    },
+  );
+
+  server.registerTool(
+    "android_get_perf_snapshot",
+    {
+      description:
+        "Collect zero-code Android frame/jank (gfxinfo) and RAM/PSS (meminfo) metrics via adb dumpsys for a running app package.",
+      inputSchema: z.object({
+        packageName: z
+          .string()
+          .min(1)
+          .describe("Android applicationId, e.g. com.example.app"),
+        serial: z
+          .string()
+          .optional()
+          .describe("Optional adb device serial if multiple devices are attached"),
+        resetGfx: z
+          .boolean()
+          .optional()
+          .describe("Reset gfxinfo counters before reading (default: false)"),
+      }),
+    },
+    async ({ packageName, serial, resetGfx }) => {
+      try {
+        const snapshot = await getAndroidPerfSnapshot(
+          packageName,
+          serial,
+          resetGfx ?? false,
+        );
+        return {
+          content: [{ type: "text", text: JSON.stringify(snapshot, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "android_measure_cold_start",
+    {
+      description:
+        "Force-stop an Android app and measure cold start TotalTime/WaitTime via adb shell am start -W.",
+      inputSchema: z.object({
+        packageName: z
+          .string()
+          .min(1)
+          .describe("Android applicationId, e.g. com.example.app"),
+        activityName: z
+          .string()
+          .optional()
+          .describe("Launcher activity name (default: .MainActivity)"),
+        serial: z
+          .string()
+          .optional()
+          .describe("Optional adb device serial if multiple devices are attached"),
+      }),
+    },
+    async ({ packageName, activityName, serial }) => {
+      try {
+        const result = await measureAndroidColdStart(
+          packageName,
+          activityName ?? ".MainActivity",
+          serial,
+        );
+        return {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
     },
   );
 

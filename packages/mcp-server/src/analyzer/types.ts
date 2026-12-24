@@ -10,6 +10,15 @@ export interface PerfFinding {
   suggestion: string;
 }
 
+export interface GroupedFinding {
+  rule: string;
+  severity: Severity;
+  count: number;
+  message: string;
+  suggestion: string;
+  locations: string[];
+}
+
 export interface ScanResult {
   targetPath: string;
   scannedFiles: number;
@@ -21,4 +30,5 @@ export interface ScanResult {
     low: number;
   };
   findings: PerfFinding[];
+  groupedFindings?: GroupedFinding[];
 }

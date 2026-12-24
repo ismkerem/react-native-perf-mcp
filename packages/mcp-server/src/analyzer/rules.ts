@@ -2,6 +2,8 @@ import ts from "typescript";
 import type { PerfFinding } from "./types.js";
 
 const STORE_HOOK_PATTERN = /^use[A-Z]\w*Store$/;
+const SETTER_CALL_PATTERN = /^set[A-Z]\w*$/;
+const HEAVY_IMPORT_PACKAGES = new Set(["lodash", "moment"]);
 
 function getPosition(sourceFile: ts.SourceFile, node: ts.Node) {
   const { line, character } = sourceFile.getLineAndCharacterOfPosition(
@@ -203,6 +205,98 @@ function checkZustandHook(
   }
 }
 
+function checkImportDeclaration(
+  node: ts.ImportDeclaration,
+  sourceFile: ts.SourceFile,
+  displayPath: string,
+  findings: PerfFinding[],
+) {
+  if (!ts.isStringLiteral(node.moduleSpecifier)) return;
+  const moduleName = node.moduleSpecifier.text;
+  const clause = node.importClause;
+  if (!clause || clause.isTypeOnly) return;
+
+  if (HEAVY_IMPORT_PACKAGES.has(moduleName)) {
+    const hasDefaultImport = Boolean(clause.name);
+    const hasNamespaceImport = Boolean(
+      clause.namedBindings && ts.isNamespaceImport(clause.namedBindings),
+    );
+    if (hasDefaultImport || hasNamespaceImport) {
+      findings.push({
+        file: displayPath,
+        ...getPosition(sourceFile, node),
+        rule: "heavy-barrel-import",
+        severity: "medium",
+        message: `Full package import from "${moduleName}" increases JS bundle size and startup parse time.`,
+        suggestion:
+          "Use targeted subpath imports (e.g. lodash/debounce), native JS APIs, or lighter alternatives.",
+      });
+    }
+  }
+
+  if (
+    moduleName === "react-native-reanimated" &&
+    clause.namedBindings &&
+    ts.isNamedImports(clause.namedBindings)
+  ) {
+    for (const element of clause.namedBindings.elements) {
+      const importedName = (element.propertyName ?? element.name).text;
+      if (importedName === "runOnJS") {
+        findings.push({
+          file: displayPath,
+          ...getPosition(sourceFile, element),
+          rule: "reanimated-run-on-js-import",
+          severity: "medium",
+          message:
+            "runOnJS crosses from the UI thread back to the JS thread, which can trigger jank under heavy animations.",
+          suggestion:
+            "Keep animation logic inside worklets when possible and throttle callbacks crossing to JS.",
+        });
+      }
+    }
+  }
+}
+
+function checkUseEffectSyncSetState(
+  node: ts.CallExpression,
+  sourceFile: ts.SourceFile,
+  displayPath: string,
+  findings: PerfFinding[],
+) {
+  if (!ts.isIdentifier(node.expression) || node.expression.text !== "useEffect") {
+    return;
+  }
+
+  const callback = node.arguments[0];
+  if (
+    !callback ||
+    (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback)) ||
+    !ts.isBlock(callback.body)
+  ) {
+    return;
+  }
+
+  for (const statement of callback.body.statements) {
+    if (
+      ts.isExpressionStatement(statement) &&
+      ts.isCallExpression(statement.expression) &&
+      ts.isIdentifier(statement.expression.expression) &&
+      SETTER_CALL_PATTERN.test(statement.expression.expression.text)
+    ) {
+      findings.push({
+        file: displayPath,
+        ...getPosition(sourceFile, statement),
+        rule: "use-effect-sync-set-state",
+        severity: "high",
+        message: `${statement.expression.expression.text}() is called unconditionally inside useEffect, risking an extra render pass or effect cascade.`,
+        suggestion:
+          "Derive the value during render instead of syncing it into state via useEffect, or move the update into the originating event handler.",
+      });
+      break;
+    }
+  }
+}
+
 export function analyzeSourceFile(
   sourceFile: ts.SourceFile,
   displayPath: string,
@@ -210,6 +304,10 @@ export function analyzeSourceFile(
   const findings: PerfFinding[] = [];
 
   const visit = (node: ts.Node) => {
+    if (ts.isImportDeclaration(node)) {
+      checkImportDeclaration(node, sourceFile, displayPath, findings);
+    }
+
     if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
       const tagName = getJsxTagName(node.tagName, sourceFile);
 
@@ -231,6 +329,7 @@ export function analyzeSourceFile(
 
     if (ts.isCallExpression(node)) {
       checkZustandHook(node, sourceFile, displayPath, findings);
+      checkUseEffectSyncSetState(node, sourceFile, displayPath, findings);
     }
 
     ts.forEachChild(node, visit);

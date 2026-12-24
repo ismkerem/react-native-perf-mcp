@@ -2,7 +2,12 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import ts from "typescript";
 import { analyzeSourceFile } from "./rules.js";
-import type { PerfFinding, ScanResult, Severity } from "./types.js";
+import type {
+  GroupedFinding,
+  PerfFinding,
+  ScanResult,
+  Severity,
+} from "./types.js";
 
 const IGNORED_DIRS = new Set([
   "node_modules",
@@ -59,6 +64,35 @@ async function collectFiles(dir: string, files: string[]): Promise<boolean> {
   }
 
   return false;
+}
+
+export function groupFindingsByRule(findings: PerfFinding[]): GroupedFinding[] {
+  const grouped = new Map<string, GroupedFinding>();
+
+  for (const finding of findings) {
+    const existing = grouped.get(finding.rule);
+    const location = `${finding.file}:${finding.line}:${finding.column}`;
+
+    if (existing) {
+      existing.count += 1;
+      if (existing.locations.length < 10) {
+        existing.locations.push(location);
+      }
+    } else {
+      grouped.set(finding.rule, {
+        rule: finding.rule,
+        severity: finding.severity,
+        count: 1,
+        message: finding.message,
+        suggestion: finding.suggestion,
+        locations: [location],
+      });
+    }
+  }
+
+  return [...grouped.values()].sort(
+    (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity],
+  );
 }
 
 export async function scanPath(targetPath: string): Promise<ScanResult> {
