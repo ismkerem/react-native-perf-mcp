@@ -30,7 +30,14 @@ export interface PerfMarkEvent {
   interactionName?: string;
 }
 
-export type TelemetryEvent = RenderEvent | JsStallEvent | PerfMarkEvent;
+export interface JsMonitorTick {
+  type: "js_monitor_tick";
+  timestamp: number;
+  thresholdMs: number;
+  interactionName?: string;
+}
+
+export type TelemetryEvent = RenderEvent | JsStallEvent | PerfMarkEvent | JsMonitorTick;
 
 export interface TelemetryBatch {
   sessionId: string;

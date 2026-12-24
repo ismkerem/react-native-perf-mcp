@@ -19,6 +19,7 @@ import { analyzeMemoryTrend } from "../dist/analysis/memoryLeak.js";
 import {
   parseColdStart,
   parseCpuUsage,
+  parseForegroundApp,
   parseGfxInfo,
   parseMemInfo,
   parseWmSize,
@@ -49,7 +50,7 @@ function scanSnippet(code, fileName = "Test.tsx") {
   return analyzeSourceFile(sf, fileName);
 }
 
-test("store fails empty after snapshot instead of false PASS", () => {
+test("store reports insufficient evidence for an empty after snapshot", () => {
   const store = new TelemetryStore();
   store.ingestBatch({
     sessionId: "s1",
@@ -68,11 +69,10 @@ test("store fails empty after snapshot instead of false PASS", () => {
   store.takeSnapshot("after", true, "scroll_feed");
 
   const result = store.compareSnapshots("before", "after");
-  assert.equal(result.budgetResult.status, "FAIL");
-  assert.equal(result.budgetResult.checks[0].metric, "afterEventCount");
+  assert.equal(result.budgetResult.status, "INSUFFICIENT_DATA");
 });
 
-test("store fails 0 -> 20 render regression and warns on interaction mismatch", () => {
+test("store rejects an empty baseline and warns on interaction mismatch", () => {
   const store = new TelemetryStore();
   store.takeSnapshot("before", false, "flow_a");
   store.ingestBatch({
@@ -89,7 +89,7 @@ test("store fails 0 -> 20 render regression and warns on interaction mismatch", 
   store.takeSnapshot("after", false, "flow_b");
 
   const result = store.compareSnapshots("before", "after");
-  assert.equal(result.budgetResult.status, "FAIL");
+  assert.equal(result.budgetResult.status, "INSUFFICIENT_DATA");
   assert.ok(result.warnings?.some((w) => w.includes("Interaction mismatch")));
 });
 
@@ -143,6 +143,7 @@ test("store evaluates update avg separately from heavy one-time mount", () => {
       },
     ],
   });
+  store.ingestBatch({sessionId: "s4", events: [{type: "js_monitor_tick", timestamp: 2, thresholdMs: 50}]});
   store.takeSnapshot("before", false);
   store.takeSnapshot("after", false);
 
@@ -367,6 +368,7 @@ test("store aggregates multi-run snapshots by median and tracks perf_mark", () =
         },
       ],
     });
+    store.ingestBatch({sessionId: name, events: [{type: "js_monitor_tick", timestamp: 2, thresholdMs: 50, interactionName: "scroll"}]});
     store.takeSnapshot(name, false, "scroll");
   };
 
@@ -488,7 +490,16 @@ test("correlateJsAndAndroid classifies js-bound vs ui-or-gpu-bound vs mixed", ()
   assert.equal(correlateJsAndAndroid(hotJs, jankyGfx, mem).classification, "mixed");
 
   const cleanJs = new TelemetryStore().computeSummary();
-  assert.equal(correlateJsAndAndroid(cleanJs, jankyGfx, mem).classification, "ui-or-gpu-bound");
+  assert.equal(correlateJsAndAndroid(cleanJs, jankyGfx, mem).classification, "insufficient-data");
+  assert.equal(correlateJsAndAndroid(cleanJs, smoothGfx, mem).jsPressure, "unknown");
+  assert.equal(correlateJsAndAndroid(hotJs, parseGfxInfo("Total frames rendered: 0"), mem).nativePressure, "unknown");
+  assert.equal(correlateJsAndAndroid(hotJs, parseGfxInfo("Total frames rendered: 100"), mem).nativePressure, "unknown");
+  assert.equal(correlateJsAndAndroid(cleanJs, parseGfxInfo(""), mem).classification, "insufficient-data");
+  const measuredJs = { ...hotJs, stallDetectionThresholdMs: 50, components: hotJs.components.map(c => ({ ...c, avgUpdateDurationMs: 2 })) };
+  assert.equal(correlateJsAndAndroid(measuredJs, jankyGfx, mem).classification, "ui-or-gpu-bound");
+  const named = {...measuredJs, sources: [{sessionId: "c1", appName: "com.example.test"}]};
+  assert.equal(correlateJsAndAndroid(named, smoothGfx, mem, "com.example.test").classification, "healthy");
+  assert.equal(correlateJsAndAndroid(named, smoothGfx, mem, "com.example.other").classification, "insufficient-data");
 });
 
 test("analyzeMemoryTrend detects LIKELY_LEAK and STABLE trends", () => {
@@ -594,6 +605,53 @@ test("hermesCdp enforces loopback hosts and prefers Hermes debug targets", () =>
     { title: "Hermes React Native", webSocketDebuggerUrl: "ws://127.0.0.1:8081/hermes" },
   ]);
   assert.equal(picked?.webSocketDebuggerUrl, "ws://127.0.0.1:8081/hermes");
+
+  const skippedWorklet = selectHermesTarget([
+    {
+      title: "com.example.app",
+      description: "Reanimated UI runtime [C++ connection]",
+      webSocketDebuggerUrl: "ws://127.0.0.1:8081/ui",
+    },
+    {
+      title: "com.example.app",
+      description: "Custom JS runtime",
+      webSocketDebuggerUrl: "ws://127.0.0.1:8081/js",
+    },
+  ]);
+  assert.equal(skippedWorklet?.webSocketDebuggerUrl, "ws://127.0.0.1:8081/js");
+});
+
+test("cpuProfile strips Expo/Metro //& virtual query URLs and filters [GC ...] frames", () => {
+  const result = distillCpuProfileData({
+    nodes: [
+      { id: 1, callFrame: { functionName: "[GC Young Gen]", url: "[suspended]" } },
+      {
+        id: 2,
+        callFrame: {
+          functionName: "commitMutationEffectsOnFiber",
+          url: "http://127.0.0.1:8081/node_modules/expo-router/entry.bundle//&platform=android&dev=true&app=com.example.app",
+          lineNumber: 14602,
+        },
+      },
+    ],
+    samples: [1, 2],
+    timeDeltas: [4000, 6000],
+  });
+  assert.equal(result.filteredTimeMs, 4);
+  assert.equal(result.topFunctions.length, 1);
+  assert.equal(result.topFunctions[0].location, "entry.bundle:14603");
+});
+
+test("parseForegroundApp extracts package and activity from dumpsys activities", () => {
+  assert.deepEqual(
+    parseForegroundApp(
+      "  topResumedActivity=ActivityRecord{192919482 u0 com.example.app/.MainActivity t42}",
+    ),
+    {
+      foregroundPackage: "com.example.app",
+      foregroundActivity: "com.example.app/.MainActivity",
+    },
+  );
 });
 
 test("parseGfxInfo nulls out 4950ms sentinel percentiles when totalFrames is 0", () => {
@@ -628,7 +686,7 @@ test("assertValidWsUrl allows only loopback ws/wss URLs", () => {
   assert.throws(() => assertValidWsUrl("not-a-url"));
 });
 
-test("MCP stdio server completes initialize, tools/list (23 tools), and ping_rn_perf", async () => {
+test("MCP stdio server completes initialize, tools/list (24 tools), and ping_rn_perf", async () => {
   const testDir = path.dirname(fileURLToPath(import.meta.url));
   const stdioEntry = path.resolve(testDir, "../dist/stdio.js");
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "rn-perf-mcp-e2e-"));
@@ -692,7 +750,8 @@ test("MCP stdio server completes initialize, tools/list (23 tools), and ping_rn_
 
     const listRes = await sendRequest(2, "tools/list", {});
     const toolNames = (listRes.result?.tools ?? []).map((t) => t.name);
-    assert.equal(toolNames.length, 23);
+    assert.equal(toolNames.length, 24);
+    assert.ok(toolNames.includes("profile_scroll"));
     assert.ok(toolNames.includes("ping_rn_perf"));
     assert.ok(toolNames.includes("android_stress_scroll"));
     assert.ok(toolNames.includes("android_leak_cycle"));
@@ -788,4 +847,125 @@ test("CLI parseCliArgs and standalone scan --fail-on work end-to-end", async () 
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("mixed apps or sessions cannot supply a healthy classification or a passing budget", () => {
+  const s = new TelemetryStore();
+  for (const app of ["a", "b"]) {
+    s.ingestBatch({
+      appName: app,
+      sessionId: app,
+      events: [
+        {
+          type: "render",
+          phase: "update",
+          componentName: "Feed",
+          actualDurationMs: 3,
+          timestamp: 2,
+        },
+      ],
+    });
+    s.takeSnapshot(app);
+  }
+  const summary = s.computeSummary();
+  const gfx = parseGfxInfo(
+    "Total frames rendered: 100\nJanky frames: 0 (0%)\n95th percentile: 10ms",
+  );
+  assert.equal(
+    correlateJsAndAndroid(summary, gfx, { totalPssMb: null }).classification,
+    "insufficient-data",
+  );
+  assert.equal(
+    s.compareSnapshots("a", "b").budgetResult.status,
+    "INSUFFICIENT_DATA",
+  );
+});
+
+test("mark-only, stall-only and empty runs cannot pass a render budget, including median groups", () => {
+  const s = new TelemetryStore();
+  const take = (name, events) => {
+    s.ingestBatch({
+      sessionId: name,
+      events: [
+        ...events,
+        { type: "js_monitor_tick", timestamp: 1, thresholdMs: 50 },
+      ],
+    });
+    s.takeSnapshot(name, true);
+  };
+  take("good", [
+    {
+      type: "render",
+      timestamp: 1,
+      componentName: "Feed",
+      phase: "update",
+      actualDurationMs: 3,
+    },
+  ]);
+  take("mark", [
+    { type: "perf_mark", timestamp: 2, name: "end", durationMs: 1 },
+  ]);
+  take("stall", [{ type: "js_stall", timestamp: 2, durationMs: 60 }]);
+  take("empty", []);
+  for (const bad of ["mark", "stall", "empty"]) {
+    assert.equal(
+      s.compareSnapshots("good", bad).budgetResult.status,
+      "INSUFFICIENT_DATA",
+    );
+    assert.equal(
+      s.compareSnapshots(bad, "good").budgetResult.status,
+      "INSUFFICIENT_DATA",
+    );
+    assert.equal(
+      s.compareSnapshotGroups(["good"], ["good", bad, "good"]).budgetResult
+        .status,
+      "INSUFFICIENT_DATA",
+    );
+  }
+});
+
+test("renders alone cannot claim a quiet or sufficiently sensitive stall monitor", () => {
+  const s = new TelemetryStore();
+  s.ingestBatch({
+    sessionId: "s",
+    events: [
+      {
+        type: "render",
+        phase: "update",
+        componentName: "Feed",
+        actualDurationMs: 1,
+        timestamp: 1,
+      },
+    ],
+  });
+  s.takeSnapshot("unmonitored");
+  const gfx = parseGfxInfo(
+    "Total frames rendered: 100\nJanky frames: 0 (0%)\n95th percentile: 10ms",
+  );
+  assert.equal(
+    correlateJsAndAndroid(s.computeSummary(), gfx, {}).classification,
+    "insufficient-data",
+  );
+  s.ingestBatch({
+    sessionId: "s",
+    events: [{ type: "js_monitor_tick", timestamp: 2, thresholdMs: 50 }],
+  });
+  s.takeSnapshot("monitored");
+  assert.equal(
+    s.compareSnapshots("unmonitored", "monitored").budgetResult.status,
+    "INSUFFICIENT_DATA",
+  );
+  assert.equal(
+    s.compareSnapshots("monitored", "monitored", { maxStallMs: 10 })
+      .budgetResult.status,
+    "INSUFFICIENT_DATA",
+  );
+  assert.equal(
+    s.compareSnapshots("monitored", "monitored").budgetResult.status,
+    "PASS",
+  );
+  assert.equal(
+    correlateJsAndAndroid(s.computeSummary(), gfx, {}).classification,
+    "healthy",
+  );
 });

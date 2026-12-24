@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import path from "node:path";
 import {
   analyzeMemoryTrend,
   type MemorySample,
@@ -8,6 +9,7 @@ import {
   parseAdbDevices,
   parseColdStart,
   parseCpuUsage,
+  parseForegroundApp,
   parseGfxInfo,
   parseMemInfo,
   parseWmSize,
@@ -43,16 +45,20 @@ export function assertValidSerial(serial: string): void {
   }
 }
 
-async function runAdb(args: string[], serial?: string): Promise<string> {
+export async function runAdb(args: string[], serial?: string): Promise<string> {
   if (serial !== undefined) {
     assertValidSerial(serial);
   }
   const fullArgs = serial ? ["-s", serial, ...args] : args;
-  const { stdout } = await execFileAsync("adb", fullArgs, {
-    timeout: ADB_TIMEOUT_MS,
-    maxBuffer: 2_000_000,
-  });
-  return stdout;
+  const options = { timeout: ADB_TIMEOUT_MS, maxBuffer: 2_000_000 };
+  try {
+    return (await execFileAsync("adb", fullArgs, options)).stdout;
+  } catch (err) {
+    const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT" || !sdk) throw err;
+    const binary = process.platform === "win32" ? "adb.exe" : "adb";
+    return (await execFileAsync(path.join(sdk, "platform-tools", binary), fullArgs, options)).stdout;
+  }
 }
 
 export async function listAndroidDevices(): Promise<AndroidDevice[]> {
@@ -60,7 +66,30 @@ export async function listAndroidDevices(): Promise<AndroidDevice[]> {
   return parseAdbDevices(output);
 }
 
-async function resolveDeviceSerial(serial?: string): Promise<string> {
+export async function listAndroidDevicesWithForeground(): Promise<
+  (AndroidDevice & {
+    foregroundPackage?: string | null;
+    foregroundActivity?: string | null;
+  })[]
+> {
+  const devices = await listAndroidDevices();
+  return Promise.all(
+    devices.map(async (device) => {
+      if (device.state !== "device") return device;
+      try {
+        const out = await runAdb(
+          ["shell", "dumpsys", "activity", "activities"],
+          device.serial,
+        );
+        return { ...device, ...parseForegroundApp(out) };
+      } catch {
+        return device;
+      }
+    }),
+  );
+}
+
+export async function resolveDeviceSerial(serial?: string): Promise<string> {
   if (serial) {
     assertValidSerial(serial);
     return serial;
@@ -209,7 +238,10 @@ export interface StressScrollOptions {
   serial?: string;
 }
 
-export async function stressScrollAndroid(options: StressScrollOptions) {
+export async function stressScrollAndroid(
+  options: StressScrollOptions,
+  window?: { start(): Promise<void>; stop(): Promise<void> },
+) {
   const { packageName, serial } = options;
   const swipes = options.swipes ?? 8;
   const direction = options.direction ?? "alternate";
@@ -233,7 +265,9 @@ export async function stressScrollAndroid(options: StressScrollOptions) {
 
   const deviceSerial = await resolveDeviceSerial(serial);
   const sizeOutput = await runAdb(["shell", "wm", "size"], deviceSerial);
-  const size = parseWmSize(sizeOutput) ?? { width: 1080, height: 2400 };
+  const measuredSize = parseWmSize(sizeOutput);
+  if (window && !measuredSize) throw new Error("Cannot determine device dimensions for repeatable swipes.");
+  const size = measuredSize ?? { width: 1080, height: 2400 };
   const centerX = Math.round(size.width / 2);
   const topY = Math.round(size.height * 0.25);
   const bottomY = Math.round(size.height * 0.75);
@@ -243,10 +277,10 @@ export async function stressScrollAndroid(options: StressScrollOptions) {
     deviceSerial,
   );
   const memoryBefore = parseMemInfo(memBeforeOut);
-  await runAdb(
-    ["shell", "dumpsys", "gfxinfo", packageName, "reset"],
-    deviceSerial,
-  );
+  await Promise.all([
+    runAdb(["shell", "dumpsys", "gfxinfo", packageName, "reset"], deviceSerial),
+    window?.start(),
+  ]);
 
   const cpuSamples: number[] = [];
   const sampleStep = Math.max(1, Math.floor(swipes / 3));
@@ -275,7 +309,7 @@ export async function stressScrollAndroid(options: StressScrollOptions) {
       deviceSerial,
     );
 
-    if ((i + 1) % sampleStep === 0 || i === swipes - 1) {
+    if (!window && ((i + 1) % sampleStep === 0 || i === swipes - 1)) {
       try {
         const topOut = await runAdb(["shell", "top", "-b", "-n", "1"], deviceSerial);
         const cpu = parseCpuUsage(topOut, packageName);
@@ -294,6 +328,7 @@ export async function stressScrollAndroid(options: StressScrollOptions) {
   const [gfxOutput, memAfterOut] = await Promise.all([
     runAdb(["shell", "dumpsys", "gfxinfo", packageName], deviceSerial),
     runAdb(["shell", "dumpsys", "meminfo", packageName], deviceSerial),
+    window?.stop(),
   ]);
 
   const gfx = parseGfxInfo(gfxOutput);
@@ -320,7 +355,7 @@ export async function stressScrollAndroid(options: StressScrollOptions) {
 
   let verdict: "SMOOTH" | "MODERATE_JANK" | "JANKY" | "INSUFFICIENT_DATA" =
     "SMOOTH";
-  if (gfx.totalFrames === 0) {
+  if (gfx.totalFrames === 0 || gfx.jankPercent === null || gfx.p95Ms === null) {
     verdict = "INSUFFICIENT_DATA";
   } else if (gfx.jankPercent > 15 || (gfx.p95Ms !== null && gfx.p95Ms > 33)) {
     verdict = "JANKY";

@@ -28,11 +28,14 @@ export function startJsStallMonitor(
     return () => {};
   }
 
+  let lastCoverageAt = -Infinity;
+  let lastInteraction: string | undefined;
   let expectedTick = Date.now() + intervalMs;
 
   const timer = setInterval(() => {
     const now = Date.now();
     if (options.isPaused?.()) {
+      lastCoverageAt = -Infinity;
       expectedTick = now + intervalMs;
       return;
     }
@@ -40,6 +43,14 @@ export function startJsStallMonitor(
     const lagMs = now - expectedTick;
     expectedTick = now + intervalMs;
 
+    // One measured tick per second (and on interaction changes) distinguishes
+    // a quiet monitor from one that was never started.
+    const interaction = client.getActiveInteraction();
+    if (lagMs <= maxStallGapMs && (now - lastCoverageAt >= 1000 || interaction !== lastInteraction)) {
+      client.record({type: "js_monitor_tick", timestamp: now, thresholdMs});
+      lastCoverageAt = now;
+      lastInteraction = interaction;
+    }
     if (lagMs >= thresholdMs && lagMs <= maxStallGapMs) {
       client.record({
         type: "js_stall",

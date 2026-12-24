@@ -1,4 +1,6 @@
 import path from "node:path";
+import { parseArgs } from "node:util";
+import { profileScroll, ScrollOptions } from "./analysis/profileScroll.js";
 import { scanGitDiff } from "./analyzer/gitDiff.js";
 import { groupFindingsByRule, scanPath } from "./analyzer/scanner.js";
 import type { Severity } from "./analyzer/types.js";
@@ -20,7 +22,14 @@ export interface CliScanOptions {
   json: boolean;
 }
 
-export function parseCliArgs(argv: string[]): CliScanOptions {
+export function parseCliArgs(
+  argv: string[],
+):
+  | CliScanOptions
+  | {
+      command: "profile-scroll";
+      options: ReturnType<typeof ScrollOptions.parse>;
+    } {
   const [first, ...rest] = argv;
   if (!first || first === "--help" || first === "-h" || first === "help") {
     return {
@@ -29,6 +38,45 @@ export function parseCliArgs(argv: string[]): CliScanOptions {
       diff: false,
       secrets: false,
       json: false,
+    };
+  }
+
+  if (first === "profile" && rest[0] === "scroll") {
+    if (rest.includes("--help") || rest.includes("-h"))
+      return parseCliArgs(["--help"]);
+    const { values } = parseArgs({
+      args: rest.slice(1),
+      strict: true,
+      allowPositionals: false,
+      options: {
+        package: { type: "string" },
+        phase: { type: "string" },
+        baseline: { type: "string" },
+        serial: { type: "string" },
+        "metro-port": { type: "string" },
+        swipes: { type: "string" },
+        runs: { type: "string" },
+        "max-jank-increase-pp": { type: "string" },
+        "max-js-increase-ms-per-swipe": { type: "string" },
+      },
+    });
+    const numeric = (v?: string) =>
+      v === undefined ? undefined : v.trim() ? Number(v) : NaN;
+    return {
+      command: "profile-scroll",
+      options: ScrollOptions.parse({
+        packageName: values.package,
+        phase: values.phase,
+        baseline: values.baseline,
+        serial: values.serial,
+        metroPort: numeric(values["metro-port"]),
+        swipes: numeric(values.swipes),
+        runs: numeric(values.runs),
+        maxJankIncreasePp: numeric(values["max-jank-increase-pp"]),
+        maxJsIncreaseMsPerSwipe: numeric(
+          values["max-js-increase-ms-per-swipe"],
+        ),
+      }),
     };
   }
 
@@ -104,6 +152,11 @@ export function formatHelpText(): string {
     "  rn-perf-mcp                     Start the MCP server over stdio (default)",
     "  rn-perf-mcp scan [path] [flags] Run standalone static perf / secrets scan for CI",
     "",
+    "  rn-perf-mcp profile scroll --package <id> --phase <before|after> --baseline <name>",
+    "    [--serial <id>] [--metro-port 8081] [--swipes 8] [--runs 3]",
+    "    [--max-jank-increase-pp 2] [--max-js-increase-ms-per-swipe 5]",
+    "    Outputs JSON. Exit codes: 0 baseline/pass, 1 regression/error, 2 insufficient data.",
+    "",
     "Scan flags:",
     "  --diff                    Scan only git-changed/untracked JS/TS files",
     "  --base <ref>              Optional git base ref (e.g. origin/main) with --diff",
@@ -120,6 +173,13 @@ export async function runCli(argv: string[]): Promise<number> {
   if (opts.command === "help") {
     console.log(formatHelpText());
     return 0;
+  }
+
+  if (opts.command === "profile-scroll") {
+    const report = await profileScroll(opts.options);
+    console.log(JSON.stringify(report, null, 2));
+    if (report.status === "INSUFFICIENT_DATA") return 2;
+    return report.status === "FAIL" ? 1 : 0;
   }
 
   const resolvedTarget = path.resolve(opts.targetPath);

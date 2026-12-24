@@ -9,8 +9,8 @@ import { TelemetryStore } from "./telemetry/store.js";
 async function main() {
   const cliArgs = process.argv.slice(2);
   if (cliArgs.length > 0) {
-    const exitCode = await runCli(cliArgs);
-    process.exit(exitCode);
+    process.exitCode = await runCli(cliArgs);
+    return;
   }
 
   const persistPath =

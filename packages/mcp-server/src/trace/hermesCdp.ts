@@ -10,6 +10,7 @@ export interface CdpTarget {
   id?: string;
   title?: string;
   description?: string;
+  appId?: string;
   type?: string;
   webSocketDebuggerUrl?: string;
 }
@@ -64,28 +65,45 @@ export function assertValidWsUrl(wsUrl: string): void {
   }
 }
 
-export function selectHermesTarget(targets: CdpTarget[]): CdpTarget | null {
+export function selectHermesTarget(
+  targets: CdpTarget[],
+  packageName?: string,
+): CdpTarget | null {
   const withWs = targets.filter((t) => Boolean(t.webSocketDebuggerUrl));
   if (withWs.length === 0) return null;
 
-  const hermesMatch = withWs.find((t) =>
+  const nonWorklet = withWs.filter(
+    (t) => !/^Reanimated UI runtime\b/i.test(t.description ?? ""),
+  );
+  const pool = nonWorklet.length > 0 ? nonWorklet : withWs;
+  const pkgFiltered = packageName
+    ? pool.filter(
+        (t) =>
+          t.appId === packageName ||
+          (t.title ?? "").startsWith(`${packageName} `) ||
+          t.title === packageName,
+      )
+    : [];
+  const candidates = pkgFiltered.length > 0 ? pkgFiltered : pool;
+
+  const hermesMatch = candidates.find((t) =>
     `${t.title ?? ""} ${t.description ?? ""}`.toLowerCase().includes("hermes"),
   );
   if (hermesMatch) return hermesMatch;
 
-  const rnMatch = withWs.find((t) =>
+  const rnMatch = candidates.find((t) =>
     `${t.title ?? ""} ${t.description ?? ""}`
       .toLowerCase()
       .includes("react native"),
   );
-  return rnMatch ?? withWs[0] ?? null;
+  return rnMatch ?? candidates[0] ?? null;
 }
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function fetchJsonTargets(
+export async function fetchJsonTargets(
   host: string,
   port: number,
 ): Promise<CdpTarget[]> {
@@ -116,6 +134,7 @@ function sendCdpCommand(
     { resolve: (value: unknown) => void; reject: (err: Error) => void }
   >,
   timeoutMs = 10_000,
+  params?: Record<string, unknown>,
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -134,7 +153,7 @@ function sendCdpCommand(
       },
     });
 
-    ws.send(JSON.stringify({ id, method }));
+    ws.send(JSON.stringify({ id, method, params }));
   });
 }
 
@@ -189,44 +208,13 @@ export async function captureHermesCpuProfile(
     targetTitle = target.title ?? target.description ?? "hermes";
   }
 
-  assertValidWsUrl(wsUrl);
-  const ws = await openWebSocket(wsUrl);
-  const pending = new Map<
-    number,
-    { resolve: (value: unknown) => void; reject: (err: Error) => void }
-  >();
-
-  ws.addEventListener("message", (event) => {
-    try {
-      const msg = JSON.parse(String(event.data)) as {
-        id?: number;
-        result?: unknown;
-        error?: { message?: string };
-      };
-      if (typeof msg.id !== "number") return;
-      const entry = pending.get(msg.id);
-      if (!entry) return;
-      pending.delete(msg.id);
-      if (msg.error) {
-        entry.reject(new Error(msg.error.message ?? "CDP error"));
-      } else {
-        entry.resolve(msg.result);
-      }
-    } catch {
-    }
-  });
+  const connection = await connectHermes(wsUrl);
 
   try {
-    await sendCdpCommand(ws, 1, "Profiler.enable", pending);
-    await sendCdpCommand(ws, 2, "Profiler.start", pending);
+    await enableCpuProfiler(connection);
+    await connection.command("Profiler.start");
     await delay(durationMs);
-    const stopResult = (await sendCdpCommand(
-      ws,
-      3,
-      "Profiler.stop",
-      pending,
-      15_000,
-    )) as { profile?: RawCpuProfile };
+    const stopResult = (await connection.command("Profiler.stop")) as { profile?: RawCpuProfile };
 
     if (!stopResult?.profile || !Array.isArray(stopResult.profile.nodes)) {
       throw new Error("Hermes CDP Profiler.stop returned no profile data.");
@@ -257,9 +245,55 @@ export async function captureHermesCpuProfile(
       ...distilled,
     };
   } finally {
+    connection.close();
+  }
+}
+
+export async function connectHermes(wsUrl: string) {
+  assertValidWsUrl(wsUrl);
+  const ws = await openWebSocket(wsUrl);
+  const pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (err: Error) => void }
+  >();
+
+  ws.addEventListener("message", (event) => {
     try {
-      ws.close();
+      const msg = JSON.parse(String(event.data)) as {
+        id?: number;
+        result?: unknown;
+        error?: { message?: string };
+      };
+      if (typeof msg.id !== "number") return;
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      if (msg.error) {
+        entry.reject(new Error(msg.error.message ?? "CDP error"));
+      } else {
+        entry.resolve(msg.result);
+      }
     } catch {
     }
+  });
+
+  let nextId = 0;
+  ws.addEventListener("close", () => {
+    for (const entry of pending.values()) entry.reject(new Error("Hermes disconnected during capture."));
+    pending.clear();
+  });
+  return {
+    command: (method: string, params?: Record<string, unknown>) =>
+      sendCdpCommand(ws, ++nextId, method, pending, method === "Profiler.stop" ? 15_000 : 10_000, params),
+    close: () => ws.close(),
+  };
+}
+
+export async function enableCpuProfiler(connection: Awaited<ReturnType<typeof connectHermes>>) {
+  try {
+    await connection.command("Profiler.enable");
+  } catch (error) {
+    // RN 0.81 implements Profiler.start/stop directly.
+    if (!(error instanceof Error && error.message.includes("Unsupported method 'Profiler.enable'"))) throw error;
   }
 }

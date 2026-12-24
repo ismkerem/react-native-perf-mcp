@@ -43,10 +43,15 @@ export interface DistilledCpuProfile {
 
 const IGNORED_NAMES = new Set([
   "(root)",
+  "[root]",
   "(program)",
   "(idle)",
   "(garbage collector)",
 ]);
+
+function isInternalFrameName(name: string): boolean {
+  return IGNORED_NAMES.has(name) || /^\[GC\b/i.test(name);
+}
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -54,10 +59,13 @@ function round2(value: number): number {
 
 function formatLocation(frame?: CpuProfileCallFrame): string {
   if (!frame?.url) return "(native/unknown)";
-  const withoutQuery = frame.url.split(/[?#]/, 1)[0] ?? frame.url;
-  const base = withoutQuery.split(/[\\/]/).pop() ?? withoutQuery;
+  const withoutQuery =
+    frame.url.split(/\/\/&|[?#]|%3[fF]|%23/, 1)[0] ?? frame.url;
+  const trimmed = withoutQuery.replace(/[\\/]+$/, "");
+  const base = trimmed.split(/[\\/]/).pop() ?? trimmed;
+  const cleanBase = base.startsWith("&") || !base ? "(bundle)" : base;
   const line = typeof frame.lineNumber === "number" ? frame.lineNumber + 1 : 0;
-  return line > 0 ? `${base}:${line}` : base;
+  return line > 0 ? `${cleanBase}:${line}` : cleanBase;
 }
 
 export function distillCpuProfileData(
@@ -116,7 +124,7 @@ export function distillCpuProfileData(
   for (const [nodeId, us] of selfTimeUs.entries()) {
     const node = nodeMap.get(nodeId);
     const rawName = node?.callFrame?.functionName?.trim() || "(anonymous)";
-    if (!includeInternal && IGNORED_NAMES.has(rawName)) {
+    if (!includeInternal && isInternalFrameName(rawName)) {
       filteredUs += us;
       continue;
     }

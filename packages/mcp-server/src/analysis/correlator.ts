@@ -5,6 +5,7 @@ import type {
 import type { TelemetrySummary } from "../telemetry/store.js";
 
 export type BottleneckClassification =
+  | "insufficient-data"
   | "healthy"
   | "js-bound"
   | "ui-or-gpu-bound"
@@ -12,13 +13,13 @@ export type BottleneckClassification =
 
 export interface CorrelationReport {
   classification: BottleneckClassification;
-  jsPressure: "low" | "high";
-  nativePressure: "low" | "high";
+  jsPressure: "low" | "high" | "unknown";
+  nativePressure: "low" | "high" | "unknown";
   signals: {
-    worstAvgUpdateMs: number;
-    maxJsStallMs: number;
+    worstAvgUpdateMs: number | null;
+    maxJsStallMs: number | null;
     brokenMemoCount: number;
-    jankPercent: number;
+    jankPercent: number | null;
     p95FrameMs: number | null;
     slowUiThread: number;
     totalPssMb: number | null;
@@ -30,29 +31,58 @@ export function correlateJsAndAndroid(
   jsSummary: TelemetrySummary,
   gfx: GfxInfoMetrics,
   memory: MemInfoMetrics,
+  expectedAppName?: string,
 ): CorrelationReport {
   const updateAvgs = jsSummary.components
     .map((c) => c.avgUpdateDurationMs)
     .filter((v): v is number => v !== null);
   const worstAvgUpdateMs =
-    updateAvgs.length > 0 ? Math.max(...updateAvgs) : 0;
+    updateAvgs.length > 0 ? Math.max(...updateAvgs) : null;
 
   const jsHigh =
-    worstAvgUpdateMs > 16.6 ||
+    (worstAvgUpdateMs !== null && worstAvgUpdateMs > 16.6) ||
     jsSummary.maxStallMs > 50 ||
     jsSummary.totalBrokenMemoCount > 0;
   const nativeHigh =
-    gfx.jankPercent > 5 ||
+    (gfx.jankPercent !== null && gfx.jankPercent > 5) ||
     (gfx.p95Ms !== null && gfx.p95Ms > 16.6) ||
     gfx.slowUiThread > 0;
 
+  const mixedSessions = (jsSummary.sources?.length ?? 0) > 1;
+  const appMatches = !expectedAppName || jsSummary.sources?.[0]?.appName === expectedAppName;
+  const stallMonitorObserved =
+    jsSummary.stallDetectionThresholdMs !== undefined &&
+    jsSummary.stallDetectionThresholdMs <= 50;
+  const hasJs =
+    appMatches && !mixedSessions &&
+    (jsHigh || (worstAvgUpdateMs !== null && stallMonitorObserved));
+  const hasNative =
+    gfx.processFound &&
+    gfx.totalFrames > 0 &&
+    gfx.jankPercent !== null &&
+    gfx.p95Ms !== null;
   let classification: BottleneckClassification = "healthy";
-  if (jsHigh && nativeHigh) classification = "mixed";
+  if (!hasJs || !hasNative) classification = "insufficient-data";
+  else if (jsHigh && nativeHigh) classification = "mixed";
   else if (jsHigh) classification = "js-bound";
   else if (nativeHigh) classification = "ui-or-gpu-bound";
 
   const recommendations: string[] = [];
-  if (classification === "js-bound") {
+  if (classification === "insufficient-data") {
+    if (!appMatches) recommendations.push("Set the runtime appName to the Android package name or use profile_scroll.");
+    if (mixedSessions)
+      recommendations.push(
+        "Clear telemetry or use profile_scroll to isolate one app and device.",
+      );
+    if (!hasJs)
+      recommendations.push(
+        "Capture React updates and run the JS stall monitor during the interaction.",
+      );
+    if (!hasNative)
+      recommendations.push(
+        "Capture Android frames with reported jank and frame times.",
+      );
+  } else if (classification === "js-bound") {
     recommendations.push(
       "JS telemetry exceeds frame/stall thresholds while Android frames look smooth. Focus on JS re-renders, broken memoization, or synchronous JS work (and confirm on a Release build).",
     );
@@ -78,11 +108,11 @@ export function correlateJsAndAndroid(
 
   return {
     classification,
-    jsPressure: jsHigh ? "high" : "low",
-    nativePressure: nativeHigh ? "high" : "low",
+    jsPressure: !hasJs ? "unknown" : jsHigh ? "high" : "low",
+    nativePressure: !hasNative ? "unknown" : nativeHigh ? "high" : "low",
     signals: {
       worstAvgUpdateMs,
-      maxJsStallMs: jsSummary.maxStallMs,
+      maxJsStallMs: stallMonitorObserved || jsSummary.totalStallEvents > 0 ? jsSummary.maxStallMs : null,
       brokenMemoCount: jsSummary.totalBrokenMemoCount ?? 0,
       jankPercent: gfx.jankPercent,
       p95FrameMs: gfx.p95Ms,

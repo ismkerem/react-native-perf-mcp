@@ -24,6 +24,14 @@ export const JsStallEventSchema = z.object({
   interactionName: z.string().min(1).optional(),
 });
 
+export const JsMonitorTickSchema = z.object({
+  type: z.literal("js_monitor_tick"),
+  timestamp: z.number(),
+  thresholdMs: z.number().positive(),
+  interactionName: z.string().min(1).optional(),
+});
+export type JsMonitorTick = z.infer<typeof JsMonitorTickSchema>;
+
 export const PerfMarkEventSchema = z.object({
   type: z.literal("perf_mark"),
   timestamp: z.number(),
@@ -43,6 +51,7 @@ export const PerfBudgetSchema = z.object({
 export const TelemetryEventSchema = z.discriminatedUnion("type", [
   RenderEventSchema,
   JsStallEventSchema,
+  JsMonitorTickSchema,
   PerfMarkEventSchema,
 ]);
 

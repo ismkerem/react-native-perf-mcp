@@ -7,7 +7,7 @@ export interface GfxInfoMetrics {
   processFound: boolean;
   totalFrames: number;
   jankyFrames: number;
-  jankPercent: number;
+  jankPercent: number | null;
   p50Ms: number | null;
   p90Ms: number | null;
   p95Ms: number | null;

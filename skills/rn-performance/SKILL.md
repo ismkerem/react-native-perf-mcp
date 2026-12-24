@@ -26,7 +26,8 @@ Follow a strict closed loop whenever investigating or optimizing React Native pe
    - Optionally run `scan_secrets_exposure` and `analyze_bundle_size` when auditing release readiness.
 3. **Baseline Measurement**
    - Clear stale events with `clear_perf_telemetry(interactionName?)`.
-   - Reproduce the target flow (tagged with `interactionName`), or automate Android scrolling via `android_stress_scroll`.
+   - For Android scrolling, call `profile_scroll` with a named baseline and phase `before`. After the edit, restore the same screen and starting position and call it with phase `after`. Report both median deltas and any missing evidence.
+   - For other JS interactions, reproduce the target flow with the render profiler and stall monitor enabled.
    - For deep JS hotspots, capture a live Hermes profile with `capture_hermes_cpu_profile` or distill an existing file with `distill_cpu_profile`.
    - For Android jank vs JS diagnosis, call `correlate_js_and_android`. For suspected memory leaks across screen open/close loops, run `android_leak_cycle` or `check_memory_leak`.
    - Inspect top offenders via `get_perf_hotspots`.
@@ -42,4 +43,4 @@ Follow a strict closed loop whenever investigating or optimizing React Native pe
    - Reproduce the exact same flow.
    - Save the result with `take_perf_snapshot(name: "after", resetAfter: false, interactionName)`.
    - Run `compare_perf_snapshots(beforeName: "before", afterName: "after", budget?)` (or `compare_perf_snapshot_groups` for multi-run median comparison when emulator timing is noisy).
-   - Report `budgetResult.status` (`PASS` / `FAIL`), deltas, warnings, and remaining `recommendations`.
+   - Report `budgetResult.status` (`PASS` / `FAIL` / `INSUFFICIENT_DATA`), deltas, warnings, and remaining `recommendations`.

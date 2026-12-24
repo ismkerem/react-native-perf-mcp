@@ -1,8 +1,11 @@
 {
   "name": "@react-native-perf-mcp/mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.0",
   "description": "Evidence-driven React Native performance MCP server, AST analyzer, Android adb profiler, and standalone CI scanner.",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ismkerem/react-native-perf-mcp.git",

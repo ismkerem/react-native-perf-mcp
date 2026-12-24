@@ -147,3 +147,52 @@ test("startJsStallMonitor returns no-op stop function when client is disabled", 
   assert.doesNotThrow(() => stop());
   await disabledClient.stop();
 });
+
+test("stall monitor emits coverage only on observed, active ticks and tags changes in interaction", () => {
+  const savedInterval = globalThis.setInterval,
+    savedClear = globalThis.clearInterval,
+    savedNow = Date.now;
+  let now = 1000,
+    tick,
+    paused = true,
+    interaction = "feed";
+  const events = [];
+  try {
+    Date.now = () => now;
+    globalThis.setInterval = (fn) => {
+      tick = fn;
+      return 1;
+    };
+    globalThis.clearInterval = () => {};
+    const stop = startJsStallMonitor({
+      client: {
+        isEnabled: true,
+        record: (ev) => events.push(ev),
+        getActiveInteraction: () => interaction,
+      },
+      isPaused: () => paused,
+    });
+    now += 100;
+    tick();
+    assert.equal(events.length, 0);
+    paused = false;
+    now += 100;
+    tick();
+    now += 100;
+    tick();
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ["js_monitor_tick"],
+    );
+    interaction = "detail";
+    now += 100;
+    tick();
+    assert.equal(events.length, 2);
+    assert.equal(events[1].thresholdMs, 50);
+    stop();
+  } finally {
+    globalThis.setInterval = savedInterval;
+    globalThis.clearInterval = savedClear;
+    Date.now = savedNow;
+  }
+});

@@ -53,6 +53,10 @@ function sanitizeEvent(event: TelemetryEvent): TelemetryEvent | null {
     };
   }
 
+  if (event.type === "js_monitor_tick") {
+    return Number.isFinite(event.thresholdMs) && event.thresholdMs > 0 ? {...event, timestamp} : null;
+  }
+
   if (event.type === "perf_mark") {
     const name = event.name.trim();
     if (!name) return null;

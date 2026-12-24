@@ -44,7 +44,7 @@ export function parseGfxInfo(output: string): GfxInfoMetrics {
     : 0;
   const jankPercent = jankyMatch
     ? Number.parseFloat(jankyMatch[2] ?? "0")
-    : 0;
+    : null;
 
   return {
     processFound,
@@ -101,6 +101,27 @@ export function parseWmSize(output: string): ScreenSize | null {
     return null;
   }
   return { width, height };
+}
+
+export function parseForegroundApp(output: string): {
+  foregroundPackage: string | null;
+  foregroundActivity: string | null;
+} {
+  for (const rawLine of output.split(/\r?\n/)) {
+    if (
+      !/(?:topResumedActivity|mResumedActivity|ResumedActivity)\s*[:=]/.test(
+        rawLine,
+      )
+    ) {
+      continue;
+    }
+    const component = rawLine.match(/\s([\w.]+\/[\w.$]+)(?:\s|\})/)?.[1];
+    if (component) {
+      const foregroundPackage = component.split("/")[0] ?? null;
+      return { foregroundPackage, foregroundActivity: component };
+    }
+  }
+  return { foregroundPackage: null, foregroundActivity: null };
 }
 
 export function parseCpuUsage(

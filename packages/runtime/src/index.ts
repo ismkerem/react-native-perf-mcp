@@ -1,6 +1,7 @@
 export {
   DEFAULT_COLLECTOR_PORT,
   type JsStallEvent,
+  type JsMonitorTick,
   type PerfMarkEvent,
   type RenderEvent,
   type RenderPhase,

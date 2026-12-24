@@ -8,6 +8,7 @@ import {
 import path from "node:path";
 import type {
   JsStallEvent,
+  JsMonitorTick,
   PerfBudget,
   PerfMarkEvent,
   RenderEvent,
@@ -52,7 +53,11 @@ export interface PerfMarkStats {
   maxDurationMs: number;
 }
 
+interface EventSource { sessionId: string; appName?: string }
+
 export interface TelemetrySummary {
+  sources?: EventSource[];
+  stallDetectionThresholdMs?: number;
   capturedAt: number;
   interactionName?: string;
   interactions: string[];
@@ -81,7 +86,7 @@ export interface BudgetCheck {
 }
 
 export interface PerfBudgetResult {
-  status: "PASS" | "FAIL";
+  status: "PASS" | "FAIL" | "INSUFFICIENT_DATA";
   checks: BudgetCheck[];
   violations: string[];
   recommendations: string[];
@@ -201,6 +206,7 @@ function aggregateSummariesMedian(summaries: TelemetrySummary[]): TelemetrySumma
     ...(commonInteraction ? { interactionName: commonInteraction } : {}),
     interactions: [...interactionsSet],
     totalRenderEvents: median(summaries.map((s) => s.totalRenderEvents)),
+    stallDetectionThresholdMs: Math.max(...summaries.map(s => s.stallDetectionThresholdMs ?? 0)) || undefined,
     totalStallEvents: median(summaries.map((s) => s.totalStallEvents)),
     totalMarkEvents: median(summaries.map((s) => s.totalMarkEvents ?? 0)),
     maxStallMs: median(summaries.map((s) => s.maxStallMs)),
@@ -247,6 +253,39 @@ function buildComponentDiffs(
   return diffs;
 }
 
+function renderRecommendations(after: TelemetrySummary) {
+  const recommendations = new Set<string>();
+  const brokenMemo = after.components
+    .filter((c) => (c.brokenMemoCount ?? 0) > 0)
+    .sort((a, b) => (b.brokenMemoCount ?? 0) - (a.brokenMemoCount ?? 0))[0];
+  if (brokenMemo) {
+    recommendations.add(
+      `${brokenMemo.componentName} is marked memoized but had ${brokenMemo.brokenMemoCount} update(s) with unchanged props (${brokenMemo.memoWasteMs}ms wasted). Check context reads, internal state updates, or remove ineffective memoization.`,
+    );
+  }
+
+  const bustedMemo = after.components
+    .filter((c) => (c.memoBustedProps?.length ?? 0) > 0)
+    .sort((a, b) => b.renderCount - a.renderCount)[0];
+  if (bustedMemo) {
+    recommendations.add(
+      `${bustedMemo.componentName} memoization was invalidated by prop changes: ${bustedMemo.memoBustedProps.map((p) => `${p.prop}(${p.count})`).join(", ")}.`,
+    );
+  }
+
+  const nestedCount = after.components.reduce(
+    (sum, c) => sum + c.nestedUpdateCount,
+    0,
+  );
+  if (nestedCount > 0) {
+    recommendations.add(
+      `Detected ${nestedCount} nested-update render(s). Inspect useEffect chains that call setState synchronously after commit.`,
+    );
+  }
+
+  return recommendations;
+}
+
 function evaluatePerfBudget(
   before: TelemetrySummary,
   after: TelemetrySummary,
@@ -268,32 +307,7 @@ function evaluatePerfBudget(
   };
 
   const checks: BudgetCheck[] = [];
-  const recommendations = new Set<string>();
-
-  if (
-    after.totalRenderEvents === 0 &&
-    after.totalStallEvents === 0 &&
-    (after.totalMarkEvents ?? 0) === 0
-  ) {
-    const message =
-      "After snapshot contains no telemetry events; reproduce the target interaction before verifying.";
-    checks.push({
-      metric: "afterEventCount",
-      actual: 0,
-      threshold: 1,
-      passed: false,
-      message,
-    });
-    recommendations.add(
-      "Ensure the interaction ran with the matching interactionName (or without filtering) before calling take_perf_snapshot.",
-    );
-    return {
-      status: "FAIL",
-      checks,
-      violations: [message],
-      recommendations: [...recommendations],
-    };
-  }
+  const recommendations = renderRecommendations(after);
 
   const updateComponents = after.components.filter(
     (c) => c.avgUpdateDurationMs !== null,
@@ -432,34 +446,6 @@ function evaluatePerfBudget(
     }
   }
 
-  const brokenMemo = after.components
-    .filter((c) => (c.brokenMemoCount ?? 0) > 0)
-    .sort((a, b) => (b.brokenMemoCount ?? 0) - (a.brokenMemoCount ?? 0))[0];
-  if (brokenMemo) {
-    recommendations.add(
-      `${brokenMemo.componentName} is marked memoized but had ${brokenMemo.brokenMemoCount} update(s) with unchanged props (${brokenMemo.memoWasteMs}ms wasted). Check context reads, internal state updates, or remove ineffective memoization.`,
-    );
-  }
-
-  const bustedMemo = after.components
-    .filter((c) => (c.memoBustedProps?.length ?? 0) > 0)
-    .sort((a, b) => b.renderCount - a.renderCount)[0];
-  if (bustedMemo) {
-    recommendations.add(
-      `${bustedMemo.componentName} memoization was invalidated by prop changes: ${bustedMemo.memoBustedProps.map((p) => `${p.prop}(${p.count})`).join(", ")}.`,
-    );
-  }
-
-  const nestedCount = after.components.reduce(
-    (sum, c) => sum + c.nestedUpdateCount,
-    0,
-  );
-  if (nestedCount > 0) {
-    recommendations.add(
-      `Detected ${nestedCount} nested-update render(s). Inspect useEffect chains that call setState synchronously after commit.`,
-    );
-  }
-
   const violations = checks.filter((c) => !c.passed).map((c) => c.message);
   return {
     status: violations.length === 0 ? "PASS" : "FAIL",
@@ -470,9 +456,10 @@ function evaluatePerfBudget(
 }
 
 export class TelemetryStore {
-  private renderEvents: RenderEvent[] = [];
-  private stallEvents: JsStallEvent[] = [];
-  private markEvents: PerfMarkEvent[] = [];
+  private renderEvents: (RenderEvent & EventSource)[] = [];
+  private stallEvents: (JsStallEvent & EventSource)[] = [];
+  private monitorTicks: (JsMonitorTick & EventSource)[] = [];
+  private markEvents: (PerfMarkEvent & EventSource)[] = [];
   private snapshots = new Map<string, PerfSnapshot>();
   private readonly persistPath?: string;
 
@@ -528,16 +515,20 @@ export class TelemetryStore {
   }
 
   ingestBatch(batch: TelemetryBatch): { accepted: number } {
+    const source = {sessionId: batch.sessionId, appName: batch.appName};
     for (const event of batch.events) {
       if (event.type === "render") {
-        this.renderEvents.push(event);
+        this.renderEvents.push({...event, ...source});
       } else if (event.type === "js_stall") {
-        this.stallEvents.push(event);
+        this.stallEvents.push({...event, ...source});
+      } else if (event.type === "js_monitor_tick") {
+        this.monitorTicks.push({...event, ...source});
       } else {
-        this.markEvents.push(event);
+        this.markEvents.push({...event, ...source});
       }
     }
 
+    if (this.monitorTicks.length > MAX_EVENTS) this.monitorTicks = this.monitorTicks.slice(-MAX_EVENTS);
     if (this.renderEvents.length > MAX_EVENTS) {
       this.renderEvents = this.renderEvents.slice(-MAX_EVENTS);
     }
@@ -556,8 +547,10 @@ export class TelemetryStore {
       this.renderEvents = [];
       this.stallEvents = [];
       this.markEvents = [];
+      this.monitorTicks = [];
       return;
     }
+    this.monitorTicks = this.monitorTicks.filter(ev => ev.interactionName !== interactionName);
     this.renderEvents = this.renderEvents.filter(
       (ev) => ev.interactionName !== interactionName,
     );
@@ -604,6 +597,12 @@ export class TelemetryStore {
     const filteredMarks = interactionName
       ? this.markEvents.filter((ev) => ev.interactionName === interactionName)
       : this.markEvents;
+
+    const ticks = interactionName ? this.monitorTicks.filter(t => t.interactionName === interactionName) : this.monitorTicks;
+    const sources = new Map<string, EventSource>();
+    for (const {appName, sessionId} of [...filteredRenders, ...filteredStalls, ...filteredMarks, ...ticks]) {
+      sources.set(JSON.stringify([appName, sessionId]), {appName, sessionId});
+    }
 
     const byComponent = new Map<
       string,
@@ -750,6 +749,8 @@ export class TelemetryStore {
       capturedAt: Date.now(),
       ...(interactionName ? { interactionName } : {}),
       interactions: [...interactionsSet],
+      sources: [...sources.values()],
+      stallDetectionThresholdMs: ticks.length ? Math.max(...ticks.map(t => t.thresholdMs)) : undefined,
       totalRenderEvents: filteredRenders.length,
       totalStallEvents: filteredStalls.length,
       totalMarkEvents: filteredMarks.length,
@@ -881,14 +882,57 @@ export class TelemetryStore {
       afterTotalRenderMs,
     );
 
-    const budgetResult = evaluatePerfBudget(
-      beforeSummary,
-      afterSummary,
-      componentDiffs,
-      renderChangePercent,
-      durationChangePercent,
-      budget,
+    const allRuns = [...beforeGroup, ...afterGroup];
+    const incomplete = allRuns.filter(
+      (s) =>
+        !(s.summary.totalRenderEvents > 0 && s.summary.components.length > 0),
     );
+    const reasons = incomplete.map(
+      (s) => `Snapshot "${s.name}" has no render measurements.`,
+    );
+    const stallBudget = budget?.maxStallMs ?? DEFAULT_PERF_BUDGET.maxStallMs;
+    for (const { name, summary } of allRuns) {
+      if (
+        summary.stallDetectionThresholdMs === undefined ||
+        summary.stallDetectionThresholdMs > stallBudget
+      ) {
+        reasons.push(
+          `Snapshot "${name}" lacks stall-monitor coverage at the ${stallBudget}ms budget.`,
+        );
+      }
+    }
+    if (allRuns.some((s) => (s.summary.sources?.length ?? 0) > 1)) {
+      reasons.push(
+        "A snapshot contains multiple runtime sessions. Clear telemetry and repeat the interaction.",
+      );
+    }
+    const apps = new Set(
+      allRuns.flatMap((s) =>
+        (s.summary.sources ?? []).map((source) => source.appName),
+      ),
+    );
+    if (apps.size > 1) reasons.push("Snapshots came from different apps.");
+    if (new Set(allRuns.map((s) => s.summary.interactionName)).size > 1) {
+      reasons.push("Snapshots cover different interactions.");
+    }
+    const budgetResult: PerfBudgetResult = reasons.length
+      ? {
+          status: "INSUFFICIENT_DATA",
+          checks: [],
+          violations: reasons,
+          recommendations: [
+            "Repeat each run with the same interaction, render profiler and stall monitor.",
+            ...renderRecommendations(afterSummary),
+          ],
+        }
+      : evaluatePerfBudget(
+          beforeSummary,
+          afterSummary,
+          componentDiffs,
+          renderChangePercent,
+          durationChangePercent,
+          budget,
+        );
 
     const groupRenderMs = (group: PerfSnapshot[]) =>
       group.map((s) =>

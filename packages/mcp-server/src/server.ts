@@ -3,7 +3,7 @@ import { DEFAULT_COLLECTOR_PORT, PerfBudgetSchema } from "@react-native-perf-mcp
 import { z } from "zod";
 import {
   getAndroidPerfSnapshot,
-  listAndroidDevices,
+  listAndroidDevicesWithForeground,
   measureAndroidColdStart,
   runAndroidLeakCycle,
   setupAdbReverse,
@@ -11,6 +11,7 @@ import {
   swipeAndroid,
   tapAndroid,
 } from "./android/adb.js";
+import { profileScroll, ScrollOptions } from "./analysis/profileScroll.js";
 import { correlateJsAndAndroid } from "./analysis/correlator.js";
 import { analyzeMemoryTrend } from "./analysis/memoryLeak.js";
 import { scanGitDiff } from "./analyzer/gitDiff.js";
@@ -24,7 +25,9 @@ import { captureHermesCpuProfile } from "./trace/hermesCdp.js";
 export function createServer(store: TelemetryStore) {
   const server = new McpServer({
     name: "react-native-perf-mcp",
-    version: "0.1.0",
+    version: "0.1.0-alpha.0",
+  }, {
+    instructions: "For a general Android app performance check, call android_list_devices first to discover connected devices and the active foregroundPackage (or read applicationId from the project). On the open screen, call profile_scroll with phase 'before' and a named baseline to measure Android frames and Hermes JS during the same swipes. Report the measured scope, JS samples, frame count, jankPercent, p95Ms, and top hot functions. Use phase 'after' only to verify a real code change. Use scan_static_antipatterns (compact: true) as follow-up leads.",
   });
 
   server.registerTool(
@@ -69,15 +72,16 @@ export function createServer(store: TelemetryStore) {
           .boolean()
           .optional()
           .describe(
-            "Group repeated findings by rule to minimize token usage (default: false)",
+            "Group repeated findings by rule to minimize token usage (default: true)",
           ),
       }),
     },
     async ({ targetPath, maxFindings, compact }) => {
       try {
         const limit = maxFindings ?? 25;
+        const useCompact = compact ?? true;
         const result = await scanPath(targetPath);
-        const payload = compact
+        const payload = useCompact
           ? {
               targetPath: result.targetPath,
               scannedFiles: result.scannedFiles,
@@ -213,7 +217,7 @@ export function createServer(store: TelemetryStore) {
     "compare_perf_snapshots",
     {
       description:
-        "Compare two named runtime performance snapshots (before vs after) and evaluate a PASS/FAIL performance budget gate with actionable recommendations.",
+        "Compare two named runtime performance snapshots (before vs after) and report PASS, FAIL, or INSUFFICIENT_DATA with actionable recommendations.",
       inputSchema: z.object({
         beforeName: z.string().min(1).describe("Baseline snapshot name"),
         afterName: z.string().min(1).describe("Post-fix snapshot name"),
@@ -326,12 +330,12 @@ export function createServer(store: TelemetryStore) {
     "android_list_devices",
     {
       description:
-        "List connected Android devices and emulators via adb devices.",
+        "List connected Android devices/emulators via adb devices along with the active foregroundPackage and foregroundActivity.",
       inputSchema: z.object({}),
     },
     async () => {
       try {
-        const devices = await listAndroidDevices();
+        const devices = await listAndroidDevicesWithForeground();
         return {
           content: [{ type: "text", text: JSON.stringify({ devices }, null, 2) }],
         };
@@ -516,10 +520,30 @@ export function createServer(store: TelemetryStore) {
   );
 
   server.registerTool(
+    "profile_scroll",
+    {
+      description:
+        "First measurement for a general Android performance check on the open screen. Record Hermes JS and Android frames during the same swipes. Use before to save a named baseline, then after on the same screen to compare.",
+      inputSchema: ScrollOptions,
+    },
+    async (options) => {
+      try {
+        const report = await profileScroll(options);
+        return { content: [{ type: "text", text: JSON.stringify(report) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: String(err) }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
     "correlate_js_and_android",
     {
       description:
-        "Correlate live JS telemetry (renders, stalls, broken memo) with Android adb gfxinfo/meminfo metrics to classify a bottleneck as healthy, js-bound, ui-or-gpu-bound, or mixed.",
+        "Correlate live JS telemetry (renders, stalls, broken memo) with Android adb gfxinfo/meminfo metrics to classify a bottleneck as healthy, js-bound, ui-or-gpu-bound, mixed, or insufficient-data.",
       inputSchema: z.object({
         packageName: z
           .string()
@@ -544,6 +568,7 @@ export function createServer(store: TelemetryStore) {
           jsSummary,
           android.gfx,
           android.memory,
+          packageName,
         );
         return {
           content: [{ type: "text", text: JSON.stringify(report, null, 2) }],
@@ -917,12 +942,14 @@ export function createServer(store: TelemetryStore) {
                 ? `2. Run scan_static_antipatterns(targetPath: "${targetPath}", compact: true) and check reactCompiler.enabled.`
                 : "2. Run scan_static_antipatterns(compact: true) on the target screen/module and check reactCompiler.enabled.",
               packageName
-                ? `3. On Android (${packageName}), capture baseline metrics via android_measure_cold_start and android_stress_scroll, or correlate_js_and_android.`
+                ? `3. On Android (${packageName}), for scrolling, run profile_scroll with phase before and a named baseline on the target screen. For startup use android_measure_cold_start.`
                 : "3. Capture baseline live telemetry via get_perf_hotspots and take_perf_snapshot(name: 'before', resetAfter: true).",
               interactionName
                 ? `4. Scope live telemetry and snapshots to interactionName: "${interactionName}".`
                 : "4. Scope live telemetry to a consistent interactionName if available.",
-              "5. Apply minimal targeted fixes based on evidence, re-run the same flow, capture 'after', and verify PASS/FAIL with compare_perf_snapshots (or compare_perf_snapshot_groups).",
+              packageName
+                ? "5. After a scroll fix, restore the screen and run profile_scroll with phase after and the same baseline. Report incomplete evidence explicitly."
+                : "5. After a targeted fix, re-run the flow and compare snapshots. Report PASS, FAIL, or INSUFFICIENT_DATA.",
             ].join("\n"),
           },
         },

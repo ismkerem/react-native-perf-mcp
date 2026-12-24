@@ -4,7 +4,7 @@
 
 Classic linters cannot see runtime slowness, and human-facing profilers emit megabytes of raw trace data that overwhelm LLM context windows. `react-native-perf-mcp` gives coding agents (Antigravity, Cursor, Claude Code, etc.) a low-token, closed-loop workflow:
 
-**Measure → Diagnose → Fix → Verify (`PASS` / `FAIL`)**
+**Measure → Diagnose → Fix → Verify (`PASS` / `FAIL` / `INSUFFICIENT_DATA`)**
 
 ![Closed-loop workflow demo](docs/assets/closed-loop-demo.gif)
 
@@ -150,7 +150,7 @@ import {
 } from "@react-native-perf-mcp/runtime";
 
 initPerfCollector({
-  appName: "MyApp",
+  appName: "com.example.app", // Match the Android applicationId for correlate_js_and_android.
   maxBatchSize: 50,
   flushIntervalMs: 2000,
 });
@@ -190,7 +190,7 @@ initPerfCollector({
 
 ---
 
-## MCP Tool Reference (23 Tools)
+## MCP Tool Reference (24 Tools)
 
 | Tool | Inputs (defaults) | Description |
 | --- | --- | --- |
@@ -214,7 +214,8 @@ initPerfCollector({
 | `capture_hermes_cpu_profile` | `metroHost?` (`127.0.0.1`), `metroPort?` (`8081`), `wsUrl?`, `durationMs?` (`5000`), `topN?` (`10`), `savePath?` | Record a live CPU profile directly from Hermes CDP and distill it automatically |
 | `analyze_bundle_size` | `filePath`, `topN?` (`10`) | Analyze a Metro `.map` source map or JS bundle file and list top heaviest packages |
 | `scan_secrets_exposure` | `targetPath`, `maxFindings?` (`50`) | Scan client source/config files for exposed API keys/tokens (values are masked) |
-| `correlate_js_and_android` | `packageName`, `interactionName?`, `serial?` | Classify bottlenecks as `healthy`, `js-bound`, `ui-or-gpu-bound`, or `mixed` |
+| `profile_scroll` | `packageName`, `baseline`, `phase` (before/after), `serial?`, `runs?`, `swipes?`, `metroPort?`, budgets | Capture matched Android frames and Hermes CPU samples and compare a named baseline |
+| `correlate_js_and_android` | `packageName`, `interactionName?`, `serial?` | Summarize live JS telemetry and cumulative Android counters. Reports `insufficient-data` for incomplete evidence. Use `profile_scroll` for synchronized measurements |
 | `check_memory_leak` | `samples` (`>= 3`) | Analyze memory trend across open/close cycles (`LIKELY_LEAK` / `MONITOR` / `STABLE`) |
 | `android_leak_cycle` | `packageName`, `openX`, `openY`, `cycles?` (`5`), `settleMs?` (`800`), `triggerTrimMemory?` (`true`), `serial?` | Automate open/back cycles with `am send-trim-memory`, sample `meminfo`, and return a leak verdict |
 
@@ -227,6 +228,24 @@ Even without installing `skills/rn-performance/SKILL.md`, any MCP client can inv
 | `rn_perf_audit` | `targetPath?`, `packageName?`, `interactionName?` | Run the closed-loop Measure → Diagnose → Fix → Verify audit without speculative memoization |
 | `rn_pr_perf_check` | `repoPath`, `baseRef?` | Low-token PR gate combining `scan_git_diff` and `scan_secrets_exposure` |
 | `rn_leak_hunt` | `packageName`, `openX?`, `openY?` | Automate Android open/close cycles via `android_leak_cycle` and diagnose memory leaks |
+
+### Compare the same Android scroll before and after a change
+
+Open the target list on a connected Android device. Start Metro with a debuggable Hermes app for JS CPU samples. Use Node 22+ and install Android platform-tools. The CLI finds `adb` on PATH or under `ANDROID_HOME` / `ANDROID_SDK_ROOT`. The scroll command works without the optional React telemetry collector.
+
+```bash
+node packages/mcp-server/dist/stdio.js profile scroll --package com.example.app --baseline feed --phase before
+# Apply the change and restore the same screen, data and starting scroll position.
+node packages/mcp-server/dist/stdio.js profile scroll --package com.example.app --baseline feed --phase after
+```
+
+In an MCP client call `profile_scroll` with `{"packageName":"com.example.app","baseline":"feed","phase":"before"}`, then change `phase` to `after`. Both entry points read the baseline from `.rn-perf/scroll` under the current directory. Set `RN_PERF_SCROLL_DIR` to a shared absolute directory when the CLI and MCP client use different working directories. The before phase replaces the named baseline after capture, including captures with insufficient data.
+
+Each phase runs three sets of eight alternating swipes by default. Use `--runs`, `--swipes`, `--serial` or `--metro-port` as needed. The profiler verifies the package and device using a temporary, exclusive ADB reverse mapping on device port 43128. It starts Hermes sampling and resets Android frame counters before the first swipe, then stops sampling and reads frame counters after the last one. Each run reports frame count, jank percentage, p95 frame time, PSS change and the highest self-time JS functions. JS milliseconds per swipe sums sampled function time and excludes the profiler's idle, program, root and GC entries.
+
+`PASS` means both median increases are within the configured regression budgets. The defaults allow +2 percentage points of jank and +5 sampled JS milliseconds per swipe. Configure them with `--max-jank-increase-pp` and `--max-js-increase-ms-per-swipe`, or `maxJankIncreasePp` and `maxJsIncreaseMsPerSwipe` in MCP. The report includes every run. Use the same device, activity, screen size, Android build mode, run count and swipe count in both phases.
+
+Every run needs at least 10 Android frames with jank and p95 measurements and 10 timed JS samples. An unavailable Metro target or an incompatible run gives `INSUFFICIENT_DATA` and preserves the measurements that were collected. CLI exit codes are 0 for a complete baseline or pass, 1 for a regression or command error, and 2 for insufficient evidence.
 
 ### Standalone CLI / CI Mode
 
@@ -241,6 +260,8 @@ node packages/mcp-server/dist/stdio.js scan ./src --json --fail-on medium
 ```
 
 ### Default Performance Budget (`compare_perf_snapshots`)
+
+Each compared snapshot needs measured React renders and a tick from `startJsStallMonitor` at or below the requested stall threshold. The monitor reports its first active tick and periodic coverage while running. Missing coverage (including older snapshots without ticks), mixed runtime sessions inside one snapshot and mismatched interactions return `INSUFFICIENT_DATA`. Update both runtime and server, then recapture these runs.
 
 | Field | Default | Meaning |
 | --- | ---: | --- |
