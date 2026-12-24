@@ -43,8 +43,6 @@ export function startJsStallMonitor(
     const lagMs = now - expectedTick;
     expectedTick = now + intervalMs;
 
-    // One measured tick per second (and on interaction changes) distinguishes
-    // a quiet monitor from one that was never started.
     const interaction = client.getActiveInteraction();
     if (lagMs <= maxStallGapMs && (now - lastCoverageAt >= 1000 || interaction !== lastInteraction)) {
       client.record({type: "js_monitor_tick", timestamp: now, thresholdMs});

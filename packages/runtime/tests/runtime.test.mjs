@@ -47,7 +47,6 @@ test("TelemetryClient sanitizes durations, tags activeInteraction, retries on 5x
 
     client.setActiveInteraction("scroll_feed");
 
-    // Blank componentName and non-positive stall durations are dropped
     client.record({
       type: "render",
       timestamp: 1,
@@ -62,7 +61,6 @@ test("TelemetryClient sanitizes durations, tags activeInteraction, retries on 5x
     });
     assert.equal(client.queueSize, 0);
 
-    // Record 3 valid events (below maxBatchSize so no auto-flush yet)
     client.record({
       type: "render",
       timestamp: 10,
@@ -88,12 +86,10 @@ test("TelemetryClient sanitizes durations, tags activeInteraction, retries on 5x
     });
     assert.equal(client.queueSize, 3);
 
-    // First flush hits 503 -> events re-queued
     const firstOk = await client.flush();
     assert.equal(firstOk, false);
     assert.equal(client.queueSize, 3);
 
-    // Second flush succeeds
     const secondOk = await client.flush();
     assert.equal(secondOk, true);
     assert.equal(client.queueSize, 0);

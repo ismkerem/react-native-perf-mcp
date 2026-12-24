@@ -1,4 +1,3 @@
-// Simulation of the external ADB and Metro/Hermes boundaries for CLI and stdio tests.
 const childProcess = require("node:child_process");
 const { syncBuiltinESMExports } = require("node:module");
 const { promisify } = require("node:util");

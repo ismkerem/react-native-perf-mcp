@@ -5,8 +5,6 @@ import { runAdb } from "../android/adb.js";
 import { connectHermes, enableCpuProfiler, fetchJsonTargets } from "./hermesCdp.js";
 import { distillCpuProfileData, type RawCpuProfile } from "./cpuProfile.js";
 
-// A device-scoped lease also prevents overlapping CLI/MCP scrolls on this device.
-// --no-rebind preserves any mapping we did not create.
 const DEVICE_PORT = 43128;
 
 type DeviceCheck = (send: (url: string) => Promise<unknown>) => Promise<void>;
@@ -95,8 +93,6 @@ export async function openScrollProfiler(
     );
   const connection = await connectHermes(targets[0]!.webSocketDebuggerUrl!);
   try {
-    // Hermes versions differ in their support for Runtime.evaluate(awaitPromise).
-    // A one-use request observed on the chosen device's ADB tunnel is the acknowledgement.
     await verify((url) =>
       connection.command("Runtime.evaluate", {
         expression: "void fetch(" + JSON.stringify(url) + ").catch(() => {})",
@@ -131,7 +127,6 @@ export function summarizeScrollProfile(profile?: RawCpuProfile) {
   return {
     samples: samples.length,
     sampledMs: summary.totalDurationMs,
-    // Same exclusions as the distiller: root, program, idle, and GC.
     functionSampleMs: Math.max(
       0,
       Math.round((summary.totalDurationMs - summary.filteredTimeMs) * 100) /

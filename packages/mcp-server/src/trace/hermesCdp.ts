@@ -293,7 +293,6 @@ export async function enableCpuProfiler(connection: Awaited<ReturnType<typeof co
   try {
     await connection.command("Profiler.enable");
   } catch (error) {
-    // RN 0.81 implements Profiler.start/stop directly.
     if (!(error instanceof Error && error.message.includes("Unsupported method 'Profiler.enable'"))) throw error;
   }
 }

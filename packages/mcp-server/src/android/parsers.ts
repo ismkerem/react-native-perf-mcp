@@ -51,7 +51,6 @@ export function parseGfxInfo(output: string): GfxInfoMetrics {
     totalFrames,
     jankyFrames,
     jankPercent,
-    // Android reports 4950ms sentinel percentiles when zero frames were rendered.
     p50Ms: totalFrames === 0 ? null : matchInt(output, /50th percentile:\s*([\d,]+)ms/i),
     p90Ms: totalFrames === 0 ? null : matchInt(output, /90th percentile:\s*([\d,]+)ms/i),
     p95Ms: totalFrames === 0 ? null : matchInt(output, /95th percentile:\s*([\d,]+)ms/i),
