@@ -32,9 +32,15 @@ const SEVERITY_RANK: Record<Severity, number> = {
 
 const RULE_SUMMARIES: Record<string, string> = {
   "flatlist-inline-render-item":
-    "Virtualized list uses an inline renderItem function, creating a new reference on every parent render.",
+    "Virtualized list uses an inline render callback, creating a new reference on every parent render.",
   "flatlist-missing-key-extractor":
     "Virtualized list is missing an explicit keyExtractor prop.",
+  "flatlist-nested-in-scrollview":
+    "Virtualized list is nested inside a ScrollView, disabling virtualization.",
+  "list-inline-component-prop":
+    "Virtualized list passes an inline function to a header/footer/empty/separator component prop.",
+  "list-inline-data-literal":
+    "Virtualized list passes an inline array literal to data, creating a new reference every render.",
   "scrollview-map-list":
     "Array.map() is used inside a ScrollView, rendering items eagerly without virtualization.",
   "context-provider-inline-value":
@@ -43,12 +49,16 @@ const RULE_SUMMARIES: Record<string, string> = {
     "Store hook is called without a selector, subscribing the component to the entire store.",
   "use-effect-sync-set-state":
     "State setter is called unconditionally inside useEffect, risking an extra render pass or effect cascade.",
+  "animated-missing-native-driver":
+    "Animated call runs on the JS thread when useNativeDriver is missing or false.",
   "heavy-barrel-import":
     "Full package import increases JS bundle size and startup parse time.",
   "reanimated-run-on-js-import":
     "runOnJS crosses from the UI thread back to the JS thread, which can trigger jank under heavy animations.",
   "inline-object-style-prop":
-    "Inline object literal passed to the style prop.",
+    "Inline object literal passed to a style or contentContainerStyle prop.",
+  "console-log-statement":
+    "console.log() left in source code can slow down the JS thread when executed frequently.",
 };
 
 function isSupportedSourceFile(fileName: string): boolean {
@@ -128,6 +138,8 @@ export function groupFindingsByRule(findings: PerfFinding[]): GroupedFinding[] {
 
 const COMPILER_HANDLED_RULES = new Set([
   "flatlist-inline-render-item",
+  "list-inline-component-prop",
+  "list-inline-data-literal",
   "context-provider-inline-value",
   "inline-object-style-prop",
 ]);

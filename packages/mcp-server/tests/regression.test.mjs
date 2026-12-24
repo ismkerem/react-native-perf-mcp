@@ -10,6 +10,8 @@ import {
   swipeAndroid,
   tapAndroid,
 } from "../dist/android/adb.js";
+import { correlateJsAndAndroid } from "../dist/analysis/correlator.js";
+import { analyzeMemoryTrend } from "../dist/analysis/memoryLeak.js";
 import {
   parseColdStart,
   parseGfxInfo,
@@ -18,6 +20,7 @@ import {
 import { analyzeSourceFile } from "../dist/analyzer/rules.js";
 import { groupFindingsByRule, scanPath } from "../dist/analyzer/scanner.js";
 import { analyzeSourceMapData } from "../dist/bundle/analyzer.js";
+import { scanTextForSecrets } from "../dist/security/secrets.js";
 import { resolveCollectorPort } from "../dist/telemetry/httpCollector.js";
 import { TelemetryStore } from "../dist/telemetry/store.js";
 import { distillCpuProfileData } from "../dist/trace/cpuProfile.js";
@@ -398,4 +401,99 @@ test("analyzeSourceMapData attributes bytes to scoped and unscoped packages", ()
   assert.equal(result.topPackages[0].percent, 60);
   assert.equal(result.topPackages[1].packageName, "@react-navigation/native");
   assert.equal(result.topPackages[2].packageName, "(app)");
+});
+
+test("AST rules catch FlashList, nested ScrollView list, inline data/header, Animated native driver, contentContainerStyle, and console.log", () => {
+  const code = `
+    export function Heavy({ anim }) {
+      Animated.timing(anim, { toValue: 1, useNativeDriver: false }).start();
+      console.log("debug");
+      return (
+        <ScrollView contentContainerStyle={{ padding: 8 }}>
+          <FlashList
+            data={[1, 2, 3]}
+            renderItem={({ item }) => <Text>{item}</Text>}
+            ListHeaderComponent={() => <View />}
+          />
+        </ScrollView>
+      );
+    }
+  `;
+  const findings = scanSnippet(code);
+  const rules = new Set(findings.map((f) => f.rule));
+  assert.ok(rules.has("flatlist-nested-in-scrollview"));
+  assert.ok(rules.has("list-inline-data-literal"));
+  assert.ok(rules.has("list-inline-component-prop"));
+  assert.ok(rules.has("flatlist-inline-render-item"));
+  assert.ok(rules.has("animated-missing-native-driver"));
+  assert.ok(rules.has("inline-object-style-prop"));
+  assert.ok(rules.has("console-log-statement"));
+});
+
+test("scanTextForSecrets detects exposed keys and masks preview values", () => {
+  const sample = [
+    'const k = "sk-proj-1234567890abcdefghijklmnop";',
+    'const apiKey = "super_secret_token_value_1234";',
+  ].join("\n");
+  const findings = scanTextForSecrets(sample, "config.ts");
+  assert.equal(findings.length, 2);
+  assert.ok(findings[0].preview.includes("..."));
+  assert.ok(!findings[0].preview.includes("1234567890"));
+});
+
+test("correlateJsAndAndroid classifies js-bound vs ui-or-gpu-bound vs mixed", () => {
+  const store = new TelemetryStore();
+  store.ingestBatch({
+    sessionId: "c1",
+    events: [
+      {
+        type: "render",
+        timestamp: 1,
+        componentName: "Card",
+        phase: "update",
+        actualDurationMs: 25,
+      },
+    ],
+  });
+  const hotJs = store.computeSummary();
+  const smoothGfx = {
+    processFound: true,
+    totalFrames: 120,
+    jankyFrames: 1,
+    jankPercent: 0.8,
+    p50Ms: 8,
+    p90Ms: 12,
+    p95Ms: 14,
+    p99Ms: 18,
+    missedVsync: 0,
+    slowUiThread: 0,
+  };
+  const jankyGfx = { ...smoothGfx, jankPercent: 18, p95Ms: 32, slowUiThread: 5 };
+  const mem = { totalPssMb: 180, javaHeapMb: 40, nativeHeapMb: 60, graphicsMb: 30 };
+
+  assert.equal(correlateJsAndAndroid(hotJs, smoothGfx, mem).classification, "js-bound");
+  assert.equal(correlateJsAndAndroid(hotJs, jankyGfx, mem).classification, "mixed");
+
+  const cleanJs = new TelemetryStore().computeSummary();
+  assert.equal(correlateJsAndAndroid(cleanJs, jankyGfx, mem).classification, "ui-or-gpu-bound");
+});
+
+test("analyzeMemoryTrend detects LIKELY_LEAK and STABLE trends", () => {
+  const leak = analyzeMemoryTrend([
+    { totalPssMb: 120, graphicsMb: 20 },
+    { totalPssMb: 126, graphicsMb: 24 },
+    { totalPssMb: 132, graphicsMb: 28 },
+    { totalPssMb: 139, graphicsMb: 32 },
+  ]);
+  assert.equal(leak.verdict, "LIKELY_LEAK");
+  assert.equal(leak.netGrowthMb, 19);
+  assert.ok(leak.recommendations.some((r) => r.includes("Graphics memory")));
+
+  const stable = analyzeMemoryTrend([
+    { totalPssMb: 120 },
+    { totalPssMb: 122 },
+    { totalPssMb: 119 },
+    { totalPssMb: 121 },
+  ]);
+  assert.equal(stable.verdict, "STABLE");
 });

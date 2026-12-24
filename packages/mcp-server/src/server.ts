@@ -9,8 +9,11 @@ import {
   swipeAndroid,
   tapAndroid,
 } from "./android/adb.js";
+import { correlateJsAndAndroid } from "./analysis/correlator.js";
+import { analyzeMemoryTrend } from "./analysis/memoryLeak.js";
 import { groupFindingsByRule, scanPath } from "./analyzer/scanner.js";
 import { analyzeBundleFile } from "./bundle/analyzer.js";
+import { scanSecretsInPath } from "./security/secrets.js";
 import { TelemetryStore } from "./telemetry/store.js";
 import { distillCpuProfileFile } from "./trace/cpuProfile.js";
 
@@ -428,6 +431,119 @@ export function createServer(store: TelemetryStore) {
         const result = await analyzeBundleFile(filePath, topN ?? 10);
         return {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "scan_secrets_exposure",
+    {
+      description:
+        "Scan React Native source/config files for accidentally hardcoded API keys, tokens, or private keys that would leak inside the APK/IPA bundle. Values are masked.",
+      inputSchema: z.object({
+        targetPath: z
+          .string()
+          .describe("Absolute path to a file or directory to scan"),
+        maxFindings: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("Maximum number of findings to return (default: 50)"),
+      }),
+    },
+    async ({ targetPath, maxFindings }) => {
+      try {
+        const result = await scanSecretsInPath(targetPath, maxFindings ?? 50);
+        return {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "correlate_js_and_android",
+    {
+      description:
+        "Correlate live JS telemetry (renders, stalls, broken memo) with Android adb gfxinfo/meminfo metrics to classify a bottleneck as healthy, js-bound, ui-or-gpu-bound, or mixed.",
+      inputSchema: z.object({
+        packageName: z
+          .string()
+          .min(1)
+          .describe("Android applicationId, e.g. com.example.app"),
+        interactionName: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional interaction tag to scope JS telemetry"),
+        serial: z
+          .string()
+          .optional()
+          .describe("Optional adb device serial if multiple devices are attached"),
+      }),
+    },
+    async ({ packageName, interactionName, serial }) => {
+      try {
+        const android = await getAndroidPerfSnapshot(packageName, serial, false);
+        const jsSummary = store.computeSummary(interactionName);
+        const report = correlateJsAndAndroid(
+          jsSummary,
+          android.gfx,
+          android.memory,
+        );
+        return {
+          content: [{ type: "text", text: JSON.stringify(report, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "check_memory_leak",
+    {
+      description:
+        "Analyze a sequence of memory snapshots (at least 3 cycles, e.g. from android_get_perf_snapshot across screen open/close loops) to detect likely memory leaks.",
+      inputSchema: z.object({
+        samples: z
+          .array(
+            z.object({
+              label: z.string().optional(),
+              totalPssMb: z.number().nonnegative(),
+              javaHeapMb: z.number().nonnegative().nullable().optional(),
+              nativeHeapMb: z.number().nonnegative().nullable().optional(),
+              graphicsMb: z.number().nonnegative().nullable().optional(),
+            }),
+          )
+          .min(3)
+          .describe("Ordered list of memory samples across open/close cycles"),
+      }),
+    },
+    async ({ samples }) => {
+      try {
+        const report = analyzeMemoryTrend(samples);
+        return {
+          content: [{ type: "text", text: JSON.stringify(report, null, 2) }],
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

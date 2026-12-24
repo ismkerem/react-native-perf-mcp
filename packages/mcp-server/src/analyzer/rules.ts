@@ -4,12 +4,38 @@ import type { PerfFinding } from "./types.js";
 const STORE_HOOK_PATTERN = /^use[A-Z]\w*Store$/;
 const SETTER_CALL_PATTERN = /^set[A-Z]\w*$/;
 const HEAVY_IMPORT_PACKAGES = new Set(["lodash", "moment"]);
-const FLATLIST_TAG_NAMES = new Set([
+
+const VIRTUALIZED_LIST_TAG_NAMES = new Set([
   "FlatList",
   "Animated.FlatList",
   "SectionList",
   "Animated.SectionList",
+  "VirtualizedList",
+  "Animated.VirtualizedList",
+  "FlashList",
+  "Animated.FlashList",
+  "LegendList",
+  "Animated.LegendList",
 ]);
+
+const LIST_RENDER_CALLBACK_PROPS = new Set([
+  "renderItem",
+  "renderSectionHeader",
+  "renderSectionFooter",
+]);
+
+const LIST_COMPONENT_PROPS = new Set([
+  "ListHeaderComponent",
+  "ListFooterComponent",
+  "ListEmptyComponent",
+  "ItemSeparatorComponent",
+  "SectionSeparatorComponent",
+]);
+
+const STYLE_OBJECT_PROPS = new Set(["style", "contentContainerStyle"]);
+
+const ANIMATED_METHODS = new Set(["timing", "spring", "decay"]);
+
 const NON_STATE_SETTER_NAMES = new Set([
   "setTimeout",
   "setInterval",
@@ -104,13 +130,26 @@ function collectMapCallsInsideScrollView(
   });
 }
 
-function checkFlatList(
+function checkVirtualizedList(
   node: ts.JsxOpeningLikeElement,
   tagName: string,
+  insideScrollView: boolean,
   sourceFile: ts.SourceFile,
   displayPath: string,
   findings: PerfFinding[],
 ) {
+  if (insideScrollView) {
+    findings.push({
+      file: displayPath,
+      ...getPosition(sourceFile, node),
+      rule: "flatlist-nested-in-scrollview",
+      severity: "high",
+      message: `${tagName} is nested inside a ScrollView, disabling virtualization and inflating memory usage.`,
+      suggestion:
+        "Use a single virtualized list with ListHeaderComponent / ListFooterComponent instead of nesting inside ScrollView.",
+    });
+  }
+
   const attrs = node.attributes.properties;
   let hasKeyExtractor = false;
   let hasSpread = false;
@@ -122,32 +161,62 @@ function checkFlatList(
     }
 
     if (!ts.isIdentifier(attr.name)) continue;
+    const attrName = attr.name.text;
 
-    if (attr.name.text === "keyExtractor") {
+    if (attrName === "keyExtractor") {
       hasKeyExtractor = true;
     }
 
     if (
-      attr.name.text === "renderItem" &&
       attr.initializer &&
       ts.isJsxExpression(attr.initializer) &&
-      attr.initializer.expression &&
-      (ts.isArrowFunction(attr.initializer.expression) ||
-        ts.isFunctionExpression(attr.initializer.expression))
+      attr.initializer.expression
     ) {
-      findings.push({
-        file: displayPath,
-        ...getPosition(sourceFile, attr),
-        rule: "flatlist-inline-render-item",
-        severity: "high",
-        message: `${tagName} uses an inline renderItem function, creating a new reference on every parent render.`,
-        suggestion:
-          "Extract renderItem to a memoized function (useCallback) or a separate memoized item component.",
-      });
+      const expr = attr.initializer.expression;
+
+      if (
+        LIST_RENDER_CALLBACK_PROPS.has(attrName) &&
+        (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr))
+      ) {
+        findings.push({
+          file: displayPath,
+          ...getPosition(sourceFile, attr),
+          rule: "flatlist-inline-render-item",
+          severity: "high",
+          message: `${tagName} uses an inline ${attrName} function, creating a new reference on every parent render.`,
+          suggestion: `Extract ${attrName} to a memoized function (useCallback) or a separate memoized item component.`,
+        });
+      }
+
+      if (
+        LIST_COMPONENT_PROPS.has(attrName) &&
+        (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr))
+      ) {
+        findings.push({
+          file: displayPath,
+          ...getPosition(sourceFile, attr),
+          rule: "list-inline-component-prop",
+          severity: "medium",
+          message: `${tagName} passes an inline function to ${attrName}, causing that subtree to remount on every parent render.`,
+          suggestion: `Pass a memoized element or extract ${attrName} outside render.`,
+        });
+      }
+
+      if (attrName === "data" && ts.isArrayLiteralExpression(expr)) {
+        findings.push({
+          file: displayPath,
+          ...getPosition(sourceFile, attr),
+          rule: "list-inline-data-literal",
+          severity: "high",
+          message: `${tagName} passes an inline array literal to data, creating a new reference on every render.`,
+          suggestion:
+            "Hoist static arrays to module scope or memoize derived arrays before passing them to data.",
+        });
+      }
     }
   }
 
-  if (!hasKeyExtractor && !hasSpread) {
+  if (!hasKeyExtractor && !hasSpread && !tagName.includes("LegendList")) {
     findings.push({
       file: displayPath,
       ...getPosition(sourceFile, node),
@@ -200,7 +269,7 @@ function checkInlineStyle(
     if (
       ts.isJsxAttribute(attr) &&
       ts.isIdentifier(attr.name) &&
-      attr.name.text === "style" &&
+      STYLE_OBJECT_PROPS.has(attr.name.text) &&
       attr.initializer &&
       ts.isJsxExpression(attr.initializer) &&
       attr.initializer.expression &&
@@ -211,7 +280,7 @@ function checkInlineStyle(
         ...getPosition(sourceFile, attr),
         rule: "inline-object-style-prop",
         severity: "low",
-        message: "Inline object literal passed to the style prop.",
+        message: `Inline object literal passed to the ${attr.name.text} prop.`,
         suggestion:
           "Only move to StyleSheet.create if this component is inside a list item, animation, or frequently re-rendering tree.",
       });
@@ -262,6 +331,74 @@ function checkZustandHook(
       message: `${node.expression.text}() is called without a selector, subscribing the component to the entire store.`,
       suggestion:
         "Confirm this is a Zustand store hook and prefer an atomic selector like (state) => state.field.",
+    });
+  }
+}
+
+function checkAnimatedNativeDriver(
+  node: ts.CallExpression,
+  sourceFile: ts.SourceFile,
+  displayPath: string,
+  findings: PerfFinding[],
+) {
+  if (
+    !ts.isPropertyAccessExpression(node.expression) ||
+    !ts.isIdentifier(node.expression.expression) ||
+    node.expression.expression.text !== "Animated" ||
+    !ANIMATED_METHODS.has(node.expression.name.text)
+  ) {
+    return;
+  }
+
+  const configArg = node.arguments[1];
+  if (!configArg || !ts.isObjectLiteralExpression(configArg)) {
+    return;
+  }
+
+  const nativeDriverProp = configArg.properties.find(
+    (p): p is ts.PropertyAssignment =>
+      ts.isPropertyAssignment(p) &&
+      ts.isIdentifier(p.name) &&
+      p.name.text === "useNativeDriver",
+  );
+
+  if (
+    !nativeDriverProp ||
+    nativeDriverProp.initializer.kind === ts.SyntaxKind.FalseKeyword
+  ) {
+    findings.push({
+      file: displayPath,
+      ...getPosition(sourceFile, nativeDriverProp ?? configArg),
+      rule: "animated-missing-native-driver",
+      severity: "high",
+      message: `Animated.${node.expression.name.text}() runs on the JS thread when useNativeDriver is missing or false.`,
+      suggestion:
+        "Set useNativeDriver: true for transform/opacity animations, or use react-native-reanimated for layout properties.",
+    });
+  }
+}
+
+function checkConsoleLog(
+  node: ts.CallExpression,
+  sourceFile: ts.SourceFile,
+  displayPath: string,
+  findings: PerfFinding[],
+) {
+  if (
+    ts.isPropertyAccessExpression(node.expression) &&
+    ts.isIdentifier(node.expression.expression) &&
+    node.expression.expression.text === "console" &&
+    node.expression.name.text === "log"
+  ) {
+    findings.push({
+      file: displayPath,
+      ...getPosition(sourceFile, node),
+      rule: "console-log-statement",
+      severity: "low",
+      message:
+        "console.log() left in source code can add measurable JS thread overhead when called in renders or loops.",
+      suggestion:
+        "Remove debug logs or guard them behind __DEV__ before shipping.",
     });
   }
 }
@@ -376,7 +513,7 @@ export function analyzeSourceFile(
 ): PerfFinding[] {
   const findings: PerfFinding[] = [];
 
-  const visit = (node: ts.Node) => {
+  const visit = (node: ts.Node, scrollViewDepth: number) => {
     if (ts.isImportDeclaration(node)) {
       checkImportDeclaration(node, sourceFile, displayPath, findings);
     }
@@ -384,8 +521,15 @@ export function analyzeSourceFile(
     if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
       const tagName = getJsxTagName(node.tagName, sourceFile);
 
-      if (tagName && FLATLIST_TAG_NAMES.has(tagName)) {
-        checkFlatList(node, tagName, sourceFile, displayPath, findings);
+      if (tagName && VIRTUALIZED_LIST_TAG_NAMES.has(tagName)) {
+        checkVirtualizedList(
+          node,
+          tagName,
+          scrollViewDepth > 0,
+          sourceFile,
+          displayPath,
+          findings,
+        );
       }
       if (tagName && tagName.endsWith(".Provider")) {
         checkContextProvider(node, tagName, sourceFile, displayPath, findings);
@@ -393,21 +537,25 @@ export function analyzeSourceFile(
       checkInlineStyle(node, sourceFile, displayPath, findings);
     }
 
+    let nextScrollViewDepth = scrollViewDepth;
     if (ts.isJsxElement(node)) {
       const tagName = getJsxTagName(node.openingElement.tagName, sourceFile);
       if (tagName === "ScrollView") {
         checkScrollViewMap(node, sourceFile, displayPath, findings);
+        nextScrollViewDepth = scrollViewDepth + 1;
       }
     }
 
     if (ts.isCallExpression(node)) {
       checkZustandHook(node, sourceFile, displayPath, findings);
       checkUseEffectSyncSetState(node, sourceFile, displayPath, findings);
+      checkAnimatedNativeDriver(node, sourceFile, displayPath, findings);
+      checkConsoleLog(node, sourceFile, displayPath, findings);
     }
 
-    ts.forEachChild(node, visit);
+    ts.forEachChild(node, (child) => visit(child, nextScrollViewDepth));
   };
 
-  visit(sourceFile);
+  visit(sourceFile, 0);
   return findings;
 }

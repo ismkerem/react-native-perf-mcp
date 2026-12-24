@@ -152,7 +152,7 @@ initPerfCollector({
 
 ---
 
-## MCP Tool Reference (16 Tools)
+## MCP Tool Reference (19 Tools)
 
 | Tool | Inputs (defaults) | Description |
 | --- | --- | --- |
@@ -172,6 +172,9 @@ initPerfCollector({
 | `android_measure_cold_start` | `packageName`, `activityName?` (`.MainActivity`), `serial?` | Force-stop app and measure `TotalTime` / `WaitTime` via `adb shell am start -W` |
 | `distill_cpu_profile` | `filePath`, `topN?` (`10`), `includeInternal?` (`false`) | Distill a Hermes/Chrome `.cpuprofile` JSON file into top self-time functions |
 | `analyze_bundle_size` | `filePath`, `topN?` (`10`) | Analyze a Metro `.map` source map or JS bundle file and list top heaviest packages |
+| `scan_secrets_exposure` | `targetPath`, `maxFindings?` (`50`) | Scan client source/config files for exposed API keys/tokens (values are masked) |
+| `correlate_js_and_android` | `packageName`, `interactionName?`, `serial?` | Classify bottlenecks as `healthy`, `js-bound`, `ui-or-gpu-bound`, or `mixed` |
+| `check_memory_leak` | `samples` (`>= 3`) | Analyze memory trend across open/close cycles (`LIKELY_LEAK` / `MONITOR` / `STABLE`) |
 
 ### Default Performance Budget (`compare_perf_snapshots`)
 
@@ -185,21 +188,26 @@ initPerfCollector({
 
 ---
 
-## Static AST Rules (9 Rules)
+## Static AST Rules (14 Rules)
 
 Findings from `scan_static_antipatterns` are **investigation leads**, not proof of runtime slowness.
 
 | Rule ID | Severity | What It Detects |
 | --- | :---: | --- |
-| `flatlist-inline-render-item` | `high` | Inline arrow/function passed to `FlatList`, `Animated.FlatList`, or `SectionList` `renderItem` |
+| `flatlist-inline-render-item` | `high` | Inline arrow/function passed to `renderItem`, `renderSectionHeader`, or `renderSectionFooter` on virtualized lists (`FlatList`, `FlashList`, `LegendList`, `SectionList`, `VirtualizedList`, `Animated.*`) |
+| `flatlist-nested-in-scrollview` | `high` | Virtualized list nested inside a `ScrollView` (disables virtualization) |
+| `list-inline-data-literal` | `high` | Inline array literal (`data={[...]}`) passed to a virtualized list |
 | `scrollview-map-list` | `high` | `Array.map()` inside a `ScrollView` (unvirtualized list; excludes event handlers & `.join()`) |
 | `context-provider-inline-value` | `high` | Inline object literal passed to `*.Provider` `value` |
 | `zustand-unscoped-store-hook` | `high` | `use*Store()` called with no selector argument |
 | `use-effect-sync-set-state` | `high` | Unconditional `set*()` call inside `useEffect` / `React.useEffect` (excludes `setTimeout`/`setNativeProps`/etc.) |
-| `flatlist-missing-key-extractor` | `medium` | `FlatList`, `Animated.FlatList`, or `SectionList` missing `keyExtractor` (when no spread props) |
+| `animated-missing-native-driver` | `high` | `Animated.timing/spring/decay()` with missing or `false` `useNativeDriver` |
+| `flatlist-missing-key-extractor` | `medium` | Virtualized list missing `keyExtractor` (when no spread props; skips `LegendList`) |
+| `list-inline-component-prop` | `medium` | Inline function passed to `ListHeaderComponent` / `ListFooterComponent` / `ListEmptyComponent` / `ItemSeparatorComponent` |
 | `heavy-barrel-import` | `medium` | Default/namespace import of `lodash`/`moment`, or named import from `lodash` |
 | `reanimated-run-on-js-import` | `medium` | Importing `runOnJS` from `react-native-reanimated` |
-| `inline-object-style-prop` | `low` | Inline object literal passed to JSX `style` prop |
+| `inline-object-style-prop` | `low` | Inline object literal passed to `style` or `contentContainerStyle` prop |
+| `console-log-statement` | `low` | `console.log()` calls left in source code |
 
 ---
 
