@@ -318,8 +318,11 @@ export async function stressScrollAndroid(options: StressScrollOptions) {
         100
       : null;
 
-  let verdict: "SMOOTH" | "MODERATE_JANK" | "JANKY" = "SMOOTH";
-  if (gfx.jankPercent > 15 || (gfx.p95Ms !== null && gfx.p95Ms > 33)) {
+  let verdict: "SMOOTH" | "MODERATE_JANK" | "JANKY" | "INSUFFICIENT_DATA" =
+    "SMOOTH";
+  if (gfx.totalFrames === 0) {
+    verdict = "INSUFFICIENT_DATA";
+  } else if (gfx.jankPercent > 15 || (gfx.p95Ms !== null && gfx.p95Ms > 33)) {
     verdict = "JANKY";
   } else if (gfx.jankPercent > 5 || (gfx.p95Ms !== null && gfx.p95Ms > 16.6)) {
     verdict = "MODERATE_JANK";

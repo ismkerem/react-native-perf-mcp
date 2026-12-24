@@ -591,3 +591,25 @@ test("hermesCdp enforces loopback hosts and prefers Hermes debug targets", () =>
   ]);
   assert.equal(picked?.webSocketDebuggerUrl, "ws://127.0.0.1:8081/hermes");
 });
+
+test("parseGfxInfo nulls out 4950ms sentinel percentiles when totalFrames is 0", () => {
+  const zeroFrameOutput = [
+    "** Graphics info for pid 1234 [com.example.app] **",
+    "Total frames rendered: 0",
+    "Janky frames: 0 (0.00%)",
+    "50th percentile: 4950ms",
+    "90th percentile: 4950ms",
+    "95th percentile: 4950ms",
+    "99th percentile: 4950ms",
+    "Number Missed Vsync: 0",
+    "Number Slow UI thread: 0",
+  ].join("\n");
+
+  const parsed = parseGfxInfo(zeroFrameOutput);
+  assert.equal(parsed.processFound, true);
+  assert.equal(parsed.totalFrames, 0);
+  assert.equal(parsed.p50Ms, null);
+  assert.equal(parsed.p90Ms, null);
+  assert.equal(parsed.p95Ms, null);
+  assert.equal(parsed.p99Ms, null);
+});

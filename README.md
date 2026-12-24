@@ -91,6 +91,23 @@ Top AST rule distribution (real app, anonymized):
 | `inline-object-style-prop` | `low` | `11` |
 | `jsx-prop-spreading` | `low` | `2` |
 
+### Anonymized Live Android Emulator Test (Read-Only)
+
+Measured live on an Android `x86_64` emulator (Android 17 / API 37, `1080×2400`) against a real React Native app (app name, package name, and device serial omitted for privacy) using the compiled `measureAndroidColdStart` and `stressScrollAndroid` functions (`swipes: 8`, `direction: "alternate"`, `swipeDurationMs: 300`, `pauseMs: 200`):
+
+| Tool | Metric | Measured Value |
+| --- | --- | ---: |
+| `android_measure_cold_start` | `LaunchState` | `COLD` |
+| `android_measure_cold_start` | `TotalTime` / `WaitTime` | `846 ms` / `851 ms` |
+| `android_stress_scroll` | Verdict | `MODERATE_JANK` |
+| `android_stress_scroll` | Frames (`total` / `janky` / `jankPercent`) | `304` / `14` / **`4.61%`** |
+| `android_stress_scroll` | Frame percentiles (`p50` / `p90` / `p95` / `p99`) | `20` / `25` / **`28`** / `32 ms` |
+| `android_stress_scroll` | `missedVsync` / `slowUiThread` | `0` / `0` |
+| `android_stress_scroll` | CPU `%` (`avg` / `max`, 4 samples) | **`20.83%`** / `24%` |
+| `android_stress_scroll` | Memory `TOTAL PSS` (`before` → `after`, `Δ`) | `185.18 MB` → `189.03 MB` (**`+3.85 MB`**) |
+
+> **Transparency note:** Single-run emulator measurement (debug/dev build, no code change applied yet). Notice that `verdict` is `MODERATE_JANK` because `p95` (`28 ms`) exceeds the `16.6 ms` 60fps budget even though `jankPercent` (`4.61%`) stays below `5%`. A `before`/`after` emulator delta can be added after an optimization pass on the same screen.
+
 ---
 
 ## Quick Start
@@ -190,7 +207,7 @@ initPerfCollector({
 | `android_setup_reverse` | `port?` (`43127`), `serial?` | Run `adb reverse tcp:<port> tcp:<port>` so emulators/USB devices reach the local collector |
 | `android_tap` | `x`, `y`, `serial?` | Tap a coordinate via `adb shell input tap` to automate test flows |
 | `android_swipe` | `x1`, `y1`, `x2`, `y2`, `durationMs?` (`300`), `serial?` | Swipe via `adb shell input swipe` (e.g. reproduce `scroll_feed`) |
-| `android_stress_scroll` | `packageName`, `swipes?` (`8`), `direction?` (`alternate`), `swipeDurationMs?` (`300`), `pauseMs?` (`200`), `serial?` | Reset `gfxinfo`, run automated swipes (auto-sized via `wm size`), sample CPU `%`, and return jank + PSS delta verdict |
+| `android_stress_scroll` | `packageName`, `swipes?` (`8`), `direction?` (`alternate`), `swipeDurationMs?` (`300`), `pauseMs?` (`200`), `serial?` | Reset `gfxinfo`, run automated swipes (auto-sized via `wm size`), sample CPU `%`, and return jank + PSS delta verdict (`SMOOTH`/`MODERATE_JANK`/`JANKY`/`INSUFFICIENT_DATA`) |
 | `android_get_perf_snapshot` | `packageName`, `serial?`, `resetGfx?` (`false`) | Run `adb shell dumpsys gfxinfo` + `meminfo` in parallel via `execFile` |
 | `android_measure_cold_start` | `packageName`, `activityName?` (`.MainActivity`), `serial?` | Force-stop app and measure `TotalTime` / `WaitTime` via `adb shell am start -W` |
 | `distill_cpu_profile` | `filePath`, `topN?` (`10`), `includeInternal?` (`false`) | Distill a Hermes/Chrome `.cpuprofile` JSON file into top self-time functions |

@@ -51,10 +51,11 @@ export function parseGfxInfo(output: string): GfxInfoMetrics {
     totalFrames,
     jankyFrames,
     jankPercent,
-    p50Ms: matchInt(output, /50th percentile:\s*([\d,]+)ms/i),
-    p90Ms: matchInt(output, /90th percentile:\s*([\d,]+)ms/i),
-    p95Ms: matchInt(output, /95th percentile:\s*([\d,]+)ms/i),
-    p99Ms: matchInt(output, /99th percentile:\s*([\d,]+)ms/i),
+    // Android reports 4950ms sentinel percentiles when zero frames were rendered.
+    p50Ms: totalFrames === 0 ? null : matchInt(output, /50th percentile:\s*([\d,]+)ms/i),
+    p90Ms: totalFrames === 0 ? null : matchInt(output, /90th percentile:\s*([\d,]+)ms/i),
+    p95Ms: totalFrames === 0 ? null : matchInt(output, /95th percentile:\s*([\d,]+)ms/i),
+    p99Ms: totalFrames === 0 ? null : matchInt(output, /99th percentile:\s*([\d,]+)ms/i),
     missedVsync: matchInt(output, /Number Missed Vsync:\s*([\d,]+)/i) ?? 0,
     slowUiThread: matchInt(output, /Number Slow UI thread:\s*([\d,]+)/i) ?? 0,
   };

@@ -598,7 +598,7 @@ export function createServer(store: TelemetryStore) {
     "android_stress_scroll",
     {
       description:
-        "Reset gfxinfo, run N automated swipes across a running Android screen (auto-sized via wm size), sample CPU %, and return frame jank + PSS memory delta with a SMOOTH/MODERATE_JANK/JANKY verdict.",
+        "Reset gfxinfo, run N automated swipes across a running Android screen (auto-sized via wm size), sample CPU %, and return frame jank + PSS memory delta with a SMOOTH/MODERATE_JANK/JANKY/INSUFFICIENT_DATA verdict.",
       inputSchema: z.object({
         packageName: z
           .string()
