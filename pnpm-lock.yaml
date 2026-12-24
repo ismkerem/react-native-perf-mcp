@@ -17,12 +17,12 @@ importers:
 
   packages/mcp-server:
     dependencies:
+      '@ismkerem/react-native-perf-mcp-shared':
+        specifier: workspace:*
+        version: link:../shared
       '@modelcontextprotocol/server':
         specifier: ^2.6.0
         version: 2.6.0
-      '@react-native-perf-mcp/shared':
-        specifier: workspace:*
-        version: link:../shared
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

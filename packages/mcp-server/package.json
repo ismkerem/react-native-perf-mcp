@@ -1,5 +1,5 @@
 {
-  "name": "@react-native-perf-mcp/mcp-server",
+  "name": "@ismkerem/react-native-perf-mcp",
   "version": "0.1.0-alpha.0",
   "description": "Evidence-driven React Native performance MCP server, AST analyzer, Android adb profiler, and standalone CI scanner.",
   "license": "MIT",
@@ -42,7 +42,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.6.0",
-    "@react-native-perf-mcp/shared": "workspace:*",
+    "@ismkerem/react-native-perf-mcp-shared": "workspace:*",
     "typescript": "^5.9.3",
     "zod": "^4.6.7"
   }

@@ -6,7 +6,7 @@ import {
 import {
   DEFAULT_COLLECTOR_PORT,
   TelemetryBatchSchema,
-} from "@react-native-perf-mcp/shared";
+} from "@ismkerem/react-native-perf-mcp-shared";
 import { z } from "zod";
 import type { TelemetryStore } from "./store.js";
 

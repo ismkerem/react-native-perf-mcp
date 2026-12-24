@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { DEFAULT_COLLECTOR_PORT, PerfBudgetSchema } from "@react-native-perf-mcp/shared";
+import { DEFAULT_COLLECTOR_PORT, PerfBudgetSchema } from "@ismkerem/react-native-perf-mcp-shared";
 import { z } from "zod";
 import {
   getAndroidPerfSnapshot,
