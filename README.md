@@ -68,7 +68,28 @@ Running `TelemetryStore.compareSnapshots("before", "after")` with default thresh
 | Worst avg render | `23.0 ms` | `6.1 ms` | `-16.9 ms` | `<= 16.6 ms` | PASS |
 | JS thread stalls | `1` (`92 ms`) | `0` (`0 ms`) | `-92 ms` | `<= 50 ms` | PASS |
 
-> **Transparency note:** The `scroll_feed` runtime telemetry scenario, 12-screen TSX scan fixture, and `.cpuprofile` trace used for these benchmarks are synthetic local fixtures executed directly against the real compiled analyzers and store in `packages/mcp-server/dist/`. Real-app numbers will vary with component tree size and device hardware.
+> **Transparency note:** The `scroll_feed` runtime telemetry scenario, 12-screen TSX scan fixture, and `.cpuprofile` trace used above are synthetic local fixtures executed directly against the real compiled analyzers and store in `packages/mcp-server/dist/`.
+
+### Anonymized Real-App Scan (200 Files, Read-Only)
+
+Measured read-only against a real production React Native repository (app name, file paths, and screen names omitted for privacy):
+
+| Tool | Scope | Time | Raw Output | Compact Output | Findings |
+| --- | --- | ---: | ---: | ---: | --- |
+| `scan_static_antipatterns` | `200` files (`truncated: true`, `reactCompiler: false`) | `1,315.55 ms` | `20,153 B` (~`5,039` tokens) | `2,537 B` (~`635` tokens, **-87.4%**) | `52` total (`15` high / `1` med / `36` low) |
+| `scan_secrets_exposure` | `200` files | `237.07 ms` | masked JSON | — | `4` `hardcoded-secret-assignment` leads |
+
+Top AST rule distribution (real app, anonymized):
+
+| Rule | Severity | Count |
+| --- | :---: | ---: |
+| `scrollview-map-list` | `high` | `11` |
+| `use-effect-sync-set-state` | `high` | `3` |
+| `flatlist-inline-render-item` | `high` | `1` |
+| `flatlist-missing-key-extractor` | `medium` | `1` |
+| `console-log-statement` | `low` | `23` |
+| `inline-object-style-prop` | `low` | `11` |
+| `jsx-prop-spreading` | `low` | `2` |
 
 ---
 
