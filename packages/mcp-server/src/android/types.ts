@@ -29,3 +29,13 @@ export interface ColdStartMetrics {
   waitTimeMs: number | null;
   launchState: string | null;
 }
+
+export interface CpuSampleMetrics {
+  pid: number | null;
+  cpuPercent: number | null;
+}
+
+export interface ScreenSize {
+  width: number;
+  height: number;
+}

@@ -7,6 +7,7 @@ import ts from "typescript";
 import {
   assertValidSerial,
   setupAdbReverse,
+  stressScrollAndroid,
   swipeAndroid,
   tapAndroid,
 } from "../dist/android/adb.js";
@@ -14,8 +15,10 @@ import { correlateJsAndAndroid } from "../dist/analysis/correlator.js";
 import { analyzeMemoryTrend } from "../dist/analysis/memoryLeak.js";
 import {
   parseColdStart,
+  parseCpuUsage,
   parseGfxInfo,
   parseMemInfo,
+  parseWmSize,
 } from "../dist/android/parsers.js";
 import { analyzeSourceFile } from "../dist/analyzer/rules.js";
 import { groupFindingsByRule, scanPath } from "../dist/analyzer/scanner.js";
@@ -496,4 +499,50 @@ test("analyzeMemoryTrend detects LIKELY_LEAK and STABLE trends", () => {
     { totalPssMb: 121 },
   ]);
   assert.equal(stable.verdict, "STABLE");
+});
+
+test("parseWmSize, parseCpuUsage, and stressScrollAndroid validation work", async () => {
+  assert.deepEqual(
+    parseWmSize("Physical size: 1080x2400\nOverride size: 720x1600\n"),
+    { width: 720, height: 1600 },
+  );
+  const topSample = [
+    "  PID USER         PR  NI VIRT  RES  SHR S[%CPU] %MEM     TIME+ ARGS",
+    "12345 u0_a210      10 -10  15G 180M 120M S 42.3   4.5   0:12.34 com.example.app",
+  ].join("\n");
+  assert.deepEqual(parseCpuUsage(topSample, "com.example.app"), {
+    pid: 12345,
+    cpuPercent: 42.3,
+  });
+
+  await assert.rejects(() =>
+    stressScrollAndroid({ packageName: "com.example.app", swipes: 0 }),
+  );
+  await assert.rejects(() =>
+    stressScrollAndroid({ packageName: "com.example.app", swipeDurationMs: 10 }),
+  );
+});
+
+test("AST rules detect useEffect missing cleanup and jsx-prop-spreading", () => {
+  const code = `
+    export function Leaky(props) {
+      useEffect(() => {
+        const sub = emitter.addEventListener("change", () => {});
+      }, []);
+      useEffect(() => {
+        const id = setInterval(() => {}, 1000);
+        return () => clearInterval(id);
+      }, []);
+      return <Child {...props} />;
+    }
+  `;
+  const findings = scanSnippet(code);
+  assert.equal(
+    findings.filter((f) => f.rule === "use-effect-missing-cleanup").length,
+    1,
+  );
+  assert.equal(
+    findings.filter((f) => f.rule === "jsx-prop-spreading").length,
+    1,
+  );
 });

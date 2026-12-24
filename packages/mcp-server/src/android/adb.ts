@@ -3,8 +3,10 @@ import { promisify } from "node:util";
 import {
   parseAdbDevices,
   parseColdStart,
+  parseCpuUsage,
   parseGfxInfo,
   parseMemInfo,
+  parseWmSize,
 } from "./parsers.js";
 import type {
   AndroidDevice,
@@ -188,6 +190,154 @@ export async function setupAdbReverse(
   const spec = `tcp:${port}`;
   const output = await runAdb(["reverse", spec, spec], deviceSerial);
   return { serial: deviceSerial, port, output: output.trim() };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export interface StressScrollOptions {
+  packageName: string;
+  swipes?: number;
+  direction?: "down" | "up" | "alternate";
+  swipeDurationMs?: number;
+  pauseMs?: number;
+  serial?: string;
+}
+
+export async function stressScrollAndroid(options: StressScrollOptions) {
+  const { packageName, serial } = options;
+  const swipes = options.swipes ?? 8;
+  const direction = options.direction ?? "alternate";
+  const swipeDurationMs = options.swipeDurationMs ?? 300;
+  const pauseMs = options.pauseMs ?? 200;
+
+  assertValidPackageName(packageName);
+  if (!Number.isInteger(swipes) || swipes < 1 || swipes > 50) {
+    throw new Error(`Invalid swipes count: ${swipes}. Expected 1..50.`);
+  }
+  if (
+    !Number.isInteger(swipeDurationMs) ||
+    swipeDurationMs < 50 ||
+    swipeDurationMs > 3000
+  ) {
+    throw new Error(`Invalid swipeDurationMs: ${swipeDurationMs}. Expected 50..3000.`);
+  }
+  if (!Number.isInteger(pauseMs) || pauseMs < 0 || pauseMs > 5000) {
+    throw new Error(`Invalid pauseMs: ${pauseMs}. Expected 0..5000.`);
+  }
+
+  const deviceSerial = await resolveDeviceSerial(serial);
+  const sizeOutput = await runAdb(["shell", "wm", "size"], deviceSerial);
+  const size = parseWmSize(sizeOutput) ?? { width: 1080, height: 2400 };
+  const centerX = Math.round(size.width / 2);
+  const topY = Math.round(size.height * 0.25);
+  const bottomY = Math.round(size.height * 0.75);
+
+  const memBeforeOut = await runAdb(
+    ["shell", "dumpsys", "meminfo", packageName],
+    deviceSerial,
+  );
+  const memoryBefore = parseMemInfo(memBeforeOut);
+  await runAdb(
+    ["shell", "dumpsys", "gfxinfo", packageName, "reset"],
+    deviceSerial,
+  );
+
+  const cpuSamples: number[] = [];
+  const sampleStep = Math.max(1, Math.floor(swipes / 3));
+
+  for (let i = 0; i < swipes; i++) {
+    const moveDown =
+      direction === "down"
+        ? true
+        : direction === "up"
+          ? false
+          : i % 2 === 0;
+    const y1 = moveDown ? bottomY : topY;
+    const y2 = moveDown ? topY : bottomY;
+
+    await runAdb(
+      [
+        "shell",
+        "input",
+        "swipe",
+        String(centerX),
+        String(y1),
+        String(centerX),
+        String(y2),
+        String(swipeDurationMs),
+      ],
+      deviceSerial,
+    );
+
+    if ((i + 1) % sampleStep === 0 || i === swipes - 1) {
+      try {
+        const topOut = await runAdb(["shell", "top", "-b", "-n", "1"], deviceSerial);
+        const cpu = parseCpuUsage(topOut, packageName);
+        if (cpu.cpuPercent !== null) {
+          cpuSamples.push(cpu.cpuPercent);
+        }
+      } catch {
+      }
+    }
+
+    if (pauseMs > 0 && i < swipes - 1) {
+      await delay(pauseMs);
+    }
+  }
+
+  const [gfxOutput, memAfterOut] = await Promise.all([
+    runAdb(["shell", "dumpsys", "gfxinfo", packageName], deviceSerial),
+    runAdb(["shell", "dumpsys", "meminfo", packageName], deviceSerial),
+  ]);
+
+  const gfx = parseGfxInfo(gfxOutput);
+  if (!gfx.processFound) {
+    throw new Error(
+      `No running Android process found for package "${packageName}" on ${deviceSerial}. Launch the app first.`,
+    );
+  }
+  const memoryAfter = parseMemInfo(memAfterOut);
+
+  const cpuAvgPercent =
+    cpuSamples.length > 0
+      ? Math.round(
+          (cpuSamples.reduce((a, b) => a + b, 0) / cpuSamples.length) * 100,
+        ) / 100
+      : null;
+  const cpuMaxPercent =
+    cpuSamples.length > 0 ? Math.max(...cpuSamples) : null;
+  const memoryDeltaPssMb =
+    memoryBefore.totalPssMb !== null && memoryAfter.totalPssMb !== null
+      ? Math.round((memoryAfter.totalPssMb - memoryBefore.totalPssMb) * 100) /
+        100
+      : null;
+
+  let verdict: "SMOOTH" | "MODERATE_JANK" | "JANKY" = "SMOOTH";
+  if (gfx.jankPercent > 15 || (gfx.p95Ms !== null && gfx.p95Ms > 33)) {
+    verdict = "JANKY";
+  } else if (gfx.jankPercent > 5 || (gfx.p95Ms !== null && gfx.p95Ms > 16.6)) {
+    verdict = "MODERATE_JANK";
+  }
+
+  return {
+    serial: deviceSerial,
+    packageName,
+    screenSize: size,
+    swipes,
+    direction,
+    verdict,
+    cpu: {
+      samples: cpuSamples,
+      avgPercent: cpuAvgPercent,
+      maxPercent: cpuMaxPercent,
+    },
+    gfx,
+    memoryBefore,
+    memoryAfter,
+    memoryDeltaPssMb,
+  };
 }
 
 export async function measureAndroidColdStart(

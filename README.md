@@ -152,7 +152,7 @@ initPerfCollector({
 
 ---
 
-## MCP Tool Reference (19 Tools)
+## MCP Tool Reference (20 Tools)
 
 | Tool | Inputs (defaults) | Description |
 | --- | --- | --- |
@@ -168,6 +168,7 @@ initPerfCollector({
 | `android_setup_reverse` | `port?` (`43127`), `serial?` | Run `adb reverse tcp:<port> tcp:<port>` so emulators/USB devices reach the local collector |
 | `android_tap` | `x`, `y`, `serial?` | Tap a coordinate via `adb shell input tap` to automate test flows |
 | `android_swipe` | `x1`, `y1`, `x2`, `y2`, `durationMs?` (`300`), `serial?` | Swipe via `adb shell input swipe` (e.g. reproduce `scroll_feed`) |
+| `android_stress_scroll` | `packageName`, `swipes?` (`8`), `direction?` (`alternate`), `swipeDurationMs?` (`300`), `pauseMs?` (`200`), `serial?` | Reset `gfxinfo`, run automated swipes (auto-sized via `wm size`), sample CPU `%`, and return jank + PSS delta verdict |
 | `android_get_perf_snapshot` | `packageName`, `serial?`, `resetGfx?` (`false`) | Run `adb shell dumpsys gfxinfo` + `meminfo` in parallel via `execFile` |
 | `android_measure_cold_start` | `packageName`, `activityName?` (`.MainActivity`), `serial?` | Force-stop app and measure `TotalTime` / `WaitTime` via `adb shell am start -W` |
 | `distill_cpu_profile` | `filePath`, `topN?` (`10`), `includeInternal?` (`false`) | Distill a Hermes/Chrome `.cpuprofile` JSON file into top self-time functions |
@@ -188,7 +189,7 @@ initPerfCollector({
 
 ---
 
-## Static AST Rules (14 Rules)
+## Static AST Rules (16 Rules)
 
 Findings from `scan_static_antipatterns` are **investigation leads**, not proof of runtime slowness.
 
@@ -201,12 +202,14 @@ Findings from `scan_static_antipatterns` are **investigation leads**, not proof 
 | `context-provider-inline-value` | `high` | Inline object literal passed to `*.Provider` `value` |
 | `zustand-unscoped-store-hook` | `high` | `use*Store()` called with no selector argument |
 | `use-effect-sync-set-state` | `high` | Unconditional `set*()` call inside `useEffect` / `React.useEffect` (excludes `setTimeout`/`setNativeProps`/etc.) |
+| `use-effect-missing-cleanup` | `high` | `useEffect` registers `addEventListener`, `setInterval`, or `subscribe` without returning a cleanup function |
 | `animated-missing-native-driver` | `high` | `Animated.timing/spring/decay()` with missing or `false` `useNativeDriver` |
 | `flatlist-missing-key-extractor` | `medium` | Virtualized list missing `keyExtractor` (when no spread props; skips `LegendList`) |
 | `list-inline-component-prop` | `medium` | Inline function passed to `ListHeaderComponent` / `ListFooterComponent` / `ListEmptyComponent` / `ItemSeparatorComponent` |
 | `heavy-barrel-import` | `medium` | Default/namespace import of `lodash`/`moment`, or named import from `lodash` |
 | `reanimated-run-on-js-import` | `medium` | Importing `runOnJS` from `react-native-reanimated` |
 | `inline-object-style-prop` | `low` | Inline object literal passed to `style` or `contentContainerStyle` prop |
+| `jsx-prop-spreading` | `low` | `<Component {...props} />` prop forwarding that can obscure prop drilling and break memoization |
 | `console-log-statement` | `low` | `console.log()` calls left in source code |
 
 ---

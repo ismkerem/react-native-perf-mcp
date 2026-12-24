@@ -1,8 +1,10 @@
 import type {
   AndroidDevice,
   ColdStartMetrics,
+  CpuSampleMetrics,
   GfxInfoMetrics,
   MemInfoMetrics,
+  ScreenSize,
 } from "./types.js";
 
 function toMb(kb: number | null): number | null {
@@ -85,4 +87,39 @@ export function parseColdStart(
     waitTimeMs: matchInt(output, /WaitTime:\s*([\d,]+)/i),
     launchState: launchStateMatch?.[1] ?? null,
   };
+}
+
+export function parseWmSize(output: string): ScreenSize | null {
+  const overrideMatch = output.match(/Override size:\s*(\d+)x(\d+)/i);
+  const physicalMatch = output.match(/Physical size:\s*(\d+)x(\d+)/i);
+  const match = overrideMatch ?? physicalMatch;
+  if (!match || !match[1] || !match[2]) return null;
+  const width = Number.parseInt(match[1], 10);
+  const height = Number.parseInt(match[2], 10);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
+  return { width, height };
+}
+
+export function parseCpuUsage(
+  output: string,
+  packageName: string,
+): CpuSampleMetrics {
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !line.includes(packageName)) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length < 10) continue;
+    const pid = Number.parseInt(parts[0] ?? "", 10);
+    const args = parts[parts.length - 1] ?? "";
+    if (!args.startsWith(packageName)) continue;
+    const cpuRaw = parts[8];
+    const cpu = cpuRaw !== undefined ? Number.parseFloat(cpuRaw) : Number.NaN;
+    return {
+      pid: Number.isFinite(pid) ? pid : null,
+      cpuPercent: Number.isFinite(cpu) ? Math.round(cpu * 100) / 100 : null,
+    };
+  }
+  return { pid: null, cpuPercent: null };
 }

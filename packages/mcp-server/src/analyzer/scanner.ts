@@ -57,6 +57,10 @@ const RULE_SUMMARIES: Record<string, string> = {
     "runOnJS crosses from the UI thread back to the JS thread, which can trigger jank under heavy animations.",
   "inline-object-style-prop":
     "Inline object literal passed to a style or contentContainerStyle prop.",
+  "jsx-prop-spreading":
+    "JSX prop spreading forwards unknown/unstable props and can obscure prop drilling.",
+  "use-effect-missing-cleanup":
+    "useEffect registers a listener, interval, or subscription without returning a cleanup function.",
   "console-log-statement":
     "console.log() left in source code can slow down the JS thread when executed frequently.",
 };

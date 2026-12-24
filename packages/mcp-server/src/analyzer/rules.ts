@@ -50,6 +50,12 @@ const NON_STATE_SETTER_NAMES = new Set([
   "setStatusBarHidden",
 ]);
 
+const LEAKY_SUBSCRIPTION_NAMES = new Set([
+  "addEventListener",
+  "setInterval",
+  "subscribe",
+]);
+
 function getPosition(sourceFile: ts.SourceFile, node: ts.Node) {
   const { line, character } = sourceFile.getLineAndCharacterOfPosition(
     node.getStart(sourceFile),
@@ -462,6 +468,81 @@ function checkImportDeclaration(
   }
 }
 
+function hasReturnStatement(body: ts.Block): boolean {
+  let found = false;
+  const check = (node: ts.Node) => {
+    if (found) return;
+    if (ts.isReturnStatement(node) && node.expression) {
+      found = true;
+      return;
+    }
+    if (
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isFunctionDeclaration(node)
+    ) {
+      return;
+    }
+    ts.forEachChild(node, check);
+  };
+  for (const stmt of body.statements) {
+    check(stmt);
+    if (found) break;
+  }
+  return found;
+}
+
+function findLeakyEffectCall(body: ts.Block): ts.CallExpression | null {
+  let found: ts.CallExpression | null = null;
+  const check = (node: ts.Node) => {
+    if (found) return;
+    if (ts.isCallExpression(node)) {
+      if (
+        ts.isIdentifier(node.expression) &&
+        LEAKY_SUBSCRIPTION_NAMES.has(node.expression.text)
+      ) {
+        found = node;
+        return;
+      }
+      if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        LEAKY_SUBSCRIPTION_NAMES.has(node.expression.name.text)
+      ) {
+        found = node;
+        return;
+      }
+    }
+    ts.forEachChild(node, check);
+  };
+  for (const stmt of body.statements) {
+    check(stmt);
+    if (found) break;
+  }
+  return found;
+}
+
+function checkJsxPropSpreading(
+  node: ts.JsxOpeningLikeElement,
+  tagName: string | null,
+  sourceFile: ts.SourceFile,
+  displayPath: string,
+  findings: PerfFinding[],
+) {
+  for (const attr of node.attributes.properties) {
+    if (ts.isJsxSpreadAttribute(attr)) {
+      findings.push({
+        file: displayPath,
+        ...getPosition(sourceFile, attr),
+        rule: "jsx-prop-spreading",
+        severity: "low",
+        message: `<${tagName ?? "Component"} {...props}> spreads props directly, which can forward unstable references and obscure prop drilling.`,
+        suggestion:
+          "Pass only the specific props the child needs so re-renders and memoization boundaries stay explicit.",
+      });
+    }
+  }
+}
+
 function checkUseEffectSyncSetState(
   node: ts.CallExpression,
   sourceFile: ts.SourceFile,
@@ -505,6 +586,24 @@ function checkUseEffectSyncSetState(
       }
     }
   }
+
+  const leakyCall = findLeakyEffectCall(callback.body);
+  if (leakyCall && !hasReturnStatement(callback.body)) {
+    const label = ts.isIdentifier(leakyCall.expression)
+      ? leakyCall.expression.text
+      : ts.isPropertyAccessExpression(leakyCall.expression)
+        ? leakyCall.expression.name.text
+        : "subscription";
+    findings.push({
+      file: displayPath,
+      ...getPosition(sourceFile, leakyCall),
+      rule: "use-effect-missing-cleanup",
+      severity: "high",
+      message: `useEffect registers ${label}() without returning a cleanup function, risking memory leaks and duplicate listeners.`,
+      suggestion:
+        "Return a cleanup function from useEffect to remove the listener, clear the interval, or unsubscribe.",
+    });
+  }
 }
 
 export function analyzeSourceFile(
@@ -535,6 +634,7 @@ export function analyzeSourceFile(
         checkContextProvider(node, tagName, sourceFile, displayPath, findings);
       }
       checkInlineStyle(node, sourceFile, displayPath, findings);
+      checkJsxPropSpreading(node, tagName, sourceFile, displayPath, findings);
     }
 
     let nextScrollViewDepth = scrollViewDepth;

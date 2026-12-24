@@ -6,6 +6,7 @@ import {
   listAndroidDevices,
   measureAndroidColdStart,
   setupAdbReverse,
+  stressScrollAndroid,
   swipeAndroid,
   tapAndroid,
 } from "./android/adb.js";
@@ -544,6 +545,63 @@ export function createServer(store: TelemetryStore) {
         const report = analyzeMemoryTrend(samples);
         return {
           content: [{ type: "text", text: JSON.stringify(report, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "android_stress_scroll",
+    {
+      description:
+        "Reset gfxinfo, run N automated swipes across a running Android screen (auto-sized via wm size), sample CPU %, and return frame jank + PSS memory delta with a SMOOTH/MODERATE_JANK/JANKY verdict.",
+      inputSchema: z.object({
+        packageName: z
+          .string()
+          .min(1)
+          .describe("Android applicationId, e.g. com.example.app"),
+        swipes: z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe("Number of swipes to perform (default: 8)"),
+        direction: z
+          .enum(["down", "up", "alternate"])
+          .optional()
+          .describe("Swipe direction (default: alternate)"),
+        swipeDurationMs: z
+          .number()
+          .int()
+          .min(50)
+          .max(3000)
+          .optional()
+          .describe("Duration of each swipe in ms (default: 300)"),
+        pauseMs: z
+          .number()
+          .int()
+          .min(0)
+          .max(5000)
+          .optional()
+          .describe("Pause between swipes in ms (default: 200)"),
+        serial: z
+          .string()
+          .optional()
+          .describe("Optional adb device serial if multiple devices are attached"),
+      }),
+    },
+    async (args) => {
+      try {
+        const result = await stressScrollAndroid(args);
+        return {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
