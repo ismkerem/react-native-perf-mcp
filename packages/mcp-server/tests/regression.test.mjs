@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import {
   assertValidSerial,
@@ -31,6 +33,7 @@ import { TelemetryStore } from "../dist/telemetry/store.js";
 import { distillCpuProfileData } from "../dist/trace/cpuProfile.js";
 import {
   assertValidMetroEndpoint,
+  assertValidWsUrl,
   selectHermesTarget,
 } from "../dist/trace/hermesCdp.js";
 
@@ -612,4 +615,106 @@ test("parseGfxInfo nulls out 4950ms sentinel percentiles when totalFrames is 0",
   assert.equal(parsed.p90Ms, null);
   assert.equal(parsed.p95Ms, null);
   assert.equal(parsed.p99Ms, null);
+});
+
+test("assertValidWsUrl allows only loopback ws/wss URLs", () => {
+  assert.doesNotThrow(() => assertValidWsUrl("ws://127.0.0.1:8081/page/1"));
+  assert.doesNotThrow(() => assertValidWsUrl("ws://localhost:8081/hermes"));
+  assert.doesNotThrow(() => assertValidWsUrl("wss://[::1]:8081/hermes"));
+  assert.throws(() => assertValidWsUrl("ws://example.com:8081/hermes"));
+  assert.throws(() => assertValidWsUrl("ws://169.254.169.254/latest"));
+  assert.throws(() => assertValidWsUrl("http://127.0.0.1:8081/json/list"));
+  assert.throws(() => assertValidWsUrl("not-a-url"));
+});
+
+test("MCP stdio server completes initialize, tools/list (23 tools), and ping_rn_perf", async () => {
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const stdioEntry = path.resolve(testDir, "../dist/stdio.js");
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "rn-perf-mcp-e2e-"));
+  const port = String(45000 + Math.floor(Math.random() * 10000));
+
+  const child = spawn(process.execPath, [stdioEntry], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      RN_PERF_PORT: port,
+      RN_PERF_SNAPSHOT_FILE: path.join(tmpDir, "snapshots.json"),
+    },
+  });
+
+  const pending = new Map();
+  let buffer = "";
+
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    buffer += chunk;
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (typeof msg.id === "number" && pending.has(msg.id)) {
+          const { resolve, timer } = pending.get(msg.id);
+          clearTimeout(timer);
+          pending.delete(msg.id);
+          resolve(msg);
+        }
+      } catch {
+      }
+    }
+  });
+
+  const sendRequest = (id, method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Timed out waiting for MCP response to ${method}`));
+      }, 8000);
+      pending.set(id, { resolve, timer });
+      child.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
+      );
+    });
+
+  try {
+    const initRes = await sendRequest(1, "initialize", {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "regression-e2e", version: "1.0.0" },
+    });
+    assert.ok(initRes.result?.serverInfo?.name);
+
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+    );
+
+    const listRes = await sendRequest(2, "tools/list", {});
+    const toolNames = (listRes.result?.tools ?? []).map((t) => t.name);
+    assert.equal(toolNames.length, 23);
+    assert.ok(toolNames.includes("ping_rn_perf"));
+    assert.ok(toolNames.includes("android_stress_scroll"));
+    assert.ok(toolNames.includes("android_leak_cycle"));
+    assert.ok(toolNames.includes("capture_hermes_cpu_profile"));
+
+    const pingRes = await sendRequest(3, "tools/call", {
+      name: "ping_rn_perf",
+      arguments: { message: "e2e-ok" },
+    });
+    const text = pingRes.result?.content?.[0]?.text ?? "";
+    assert.match(text, /e2e-ok/);
+  } finally {
+    child.stdin.end();
+    await new Promise((resolve) => {
+      const killTimer = setTimeout(() => {
+        child.kill();
+        resolve();
+      }, 2000);
+      child.once("exit", () => {
+        clearTimeout(killTimer);
+        resolve();
+      });
+    });
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

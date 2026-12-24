@@ -91,7 +91,7 @@ export function PerfProfiler({
       ...(memoizedRef.current !== undefined
         ? { memoized: memoizedRef.current }
         : {}),
-      ...(latestChangedProps && latestChangedProps.length > 0
+      ...(latestChangedProps !== undefined
         ? { changedProps: latestChangedProps }
         : {}),
     });

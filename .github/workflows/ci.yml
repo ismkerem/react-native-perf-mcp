@@ -34,5 +34,5 @@ jobs:
       - name: Typecheck packages
         run: pnpm -r typecheck
 
-      - name: Run regression tests
-        run: pnpm --filter @react-native-perf-mcp/mcp-server test
+      - name: Run tests
+        run: pnpm test

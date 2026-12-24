@@ -27,7 +27,7 @@ flowchart LR
   RN["React Native App (__DEV__)"] -->|POST /telemetry batch| HTTP["HTTP Collector (127.0.0.1:43127)"]
   HTTP --> Store["TelemetryStore (in-memory, max 5,000 events)"]
   ADB["Android Device / Emulator (adb)"] -->|execFile dumpsys / am start -W| MCP
-  SRC["TS / TSX Source Files"] -->|TypeScript Compiler API| AST["AST Static Analyzer (9 rules)"]
+  SRC["TS / TSX Source Files"] -->|TypeScript Compiler API| AST["AST Static Analyzer (16 rules)"]
   CPU[".cpuprofile Trace File"] -->|Self-time Aggregation| Distiller["Trace Distiller"]
   Store --> MCP["MCP Server (stdio, @modelcontextprotocol/server v2)"]
   AST --> MCP

@@ -20,21 +20,26 @@ Follow a strict closed loop whenever investigating or optimizing React Native pe
 
 1. **Setup (Android Live Telemetry Only)**
    - Run `android_list_devices` and `android_setup_reverse` so the emulator/USB device can reach `127.0.0.1:43127`.
-2. **Scan (Optional Triage)**
-   - Call `scan_static_antipatterns(compact: true)` on the relevant file or directory. Note `reactCompiler.enabled`.
+2. **Scan & PR Triage**
+   - For changed files in a branch/PR, prefer `scan_git_diff(compact: true)` to minimize token usage.
+   - For a full directory/screen audit, call `scan_static_antipatterns(compact: true)` and note `reactCompiler.enabled`.
+   - Optionally run `scan_secrets_exposure` and `analyze_bundle_size` when auditing release readiness.
 3. **Baseline Measurement**
    - Clear stale events with `clear_perf_telemetry(interactionName?)`.
-   - Reproduce the target flow (tagged with `interactionName`).
+   - Reproduce the target flow (tagged with `interactionName`), or automate Android scrolling via `android_stress_scroll`.
+   - For deep JS hotspots, capture a live Hermes profile with `capture_hermes_cpu_profile` or distill an existing file with `distill_cpu_profile`.
+   - For Android jank vs JS diagnosis, call `correlate_js_and_android`. For suspected memory leaks across screen open/close loops, run `android_leak_cycle` or `check_memory_leak`.
    - Inspect top offenders via `get_perf_hotspots`.
    - Save the baseline with `take_perf_snapshot(name: "before", resetAfter: true, interactionName)`.
 4. **Targeted Fix**
-   - Use `topChangedProps`, `nestedUpdateCount`, `avgUpdateDurationMs`, and `maxStallMs` to fix the root cause:
+   - Use `topChangedProps`, `brokenMemoCount`, `nestedUpdateCount`, `avgUpdateDurationMs`, and `maxStallMs` to fix the root cause:
      - High `renderCount` + unstable `topChangedProps`: stabilize inline objects/callbacks (if not compiler-handled) or extract child components.
+     - `brokenMemoCount > 0`: remove ineffective `React.memo` or fix context/state reads causing updates with unchanged props.
      - `nestedUpdateCount > 0`: remove synchronous `setState` cascades inside `useEffect`.
      - High `maxStallMs`: offload or reduce synchronous JS work on the main thread.
      - Unscoped store hooks or inline context `value`: narrow selectors or split fast-changing state.
 5. **Verification**
    - Reproduce the exact same flow.
    - Save the result with `take_perf_snapshot(name: "after", resetAfter: false, interactionName)`.
-   - Run `compare_perf_snapshots(beforeName: "before", afterName: "after", budget?)`.
+   - Run `compare_perf_snapshots(beforeName: "before", afterName: "after", budget?)` (or `compare_perf_snapshot_groups` for multi-run median comparison when emulator timing is noisy).
    - Report `budgetResult.status` (`PASS` / `FAIL`), deltas, warnings, and remaining `recommendations`.

@@ -44,6 +44,26 @@ export function assertValidMetroEndpoint(host: string, port: number): void {
   }
 }
 
+export function assertValidWsUrl(wsUrl: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(wsUrl);
+  } catch {
+    throw new Error(`Invalid CDP WebSocket URL: "${wsUrl}".`);
+  }
+  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+    throw new Error(
+      `Unsupported CDP WebSocket protocol "${parsed.protocol}". Expected ws: or wss:.`,
+    );
+  }
+  const normalizedHost = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (!ALLOWED_LOCAL_HOSTS.has(normalizedHost)) {
+    throw new Error(
+      `Unsupported CDP WebSocket host "${parsed.hostname}". Only loopback hosts (127.0.0.1, localhost, ::1) are allowed.`,
+    );
+  }
+}
+
 export function selectHermesTarget(targets: CdpTarget[]): CdpTarget | null {
   const withWs = targets.filter((t) => Boolean(t.webSocketDebuggerUrl));
   if (withWs.length === 0) return null;
@@ -169,6 +189,7 @@ export async function captureHermesCpuProfile(
     targetTitle = target.title ?? target.description ?? "hermes";
   }
 
+  assertValidWsUrl(wsUrl);
   const ws = await openWebSocket(wsUrl);
   const pending = new Map<
     number,
