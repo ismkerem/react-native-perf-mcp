@@ -4,6 +4,7 @@ export interface AndroidDevice {
 }
 
 export interface GfxInfoMetrics {
+  processFound: boolean;
   totalFrames: number;
   jankyFrames: number;
   jankPercent: number;

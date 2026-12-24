@@ -17,6 +17,7 @@ const execFileAsync = promisify(execFile);
 const ADB_TIMEOUT_MS = 15_000;
 const PACKAGE_NAME_PATTERN = /^[a-zA-Z0-9._]+$/;
 const COMPONENT_PATTERN = /^[a-zA-Z0-9._/$]+$/;
+const SERIAL_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/;
 
 function assertValidPackageName(packageName: string): void {
   if (!PACKAGE_NAME_PATTERN.test(packageName)) {
@@ -30,7 +31,16 @@ function assertValidComponent(component: string): void {
   }
 }
 
+export function assertValidSerial(serial: string): void {
+  if (!SERIAL_PATTERN.test(serial)) {
+    throw new Error(`Invalid Android device serial: ${serial}`);
+  }
+}
+
 async function runAdb(args: string[], serial?: string): Promise<string> {
+  if (serial !== undefined) {
+    assertValidSerial(serial);
+  }
   const fullArgs = serial ? ["-s", serial, ...args] : args;
   const { stdout } = await execFileAsync("adb", fullArgs, {
     timeout: ADB_TIMEOUT_MS,
@@ -45,7 +55,10 @@ export async function listAndroidDevices(): Promise<AndroidDevice[]> {
 }
 
 async function resolveDeviceSerial(serial?: string): Promise<string> {
-  if (serial) return serial;
+  if (serial) {
+    assertValidSerial(serial);
+    return serial;
+  }
   const devices = await listAndroidDevices();
   const online = devices.find((d) => d.state === "device");
   if (!online) {
@@ -70,7 +83,10 @@ export async function getAndroidPerfSnapshot(
   const deviceSerial = await resolveDeviceSerial(serial);
 
   if (resetGfx) {
-    await runAdb(["shell", "dumpsys", "gfxinfo", packageName, "reset"], deviceSerial);
+    await runAdb(
+      ["shell", "dumpsys", "gfxinfo", packageName, "reset"],
+      deviceSerial,
+    );
   }
 
   const [gfxOutput, memOutput] = await Promise.all([
@@ -78,10 +94,17 @@ export async function getAndroidPerfSnapshot(
     runAdb(["shell", "dumpsys", "meminfo", packageName], deviceSerial),
   ]);
 
+  const gfx = parseGfxInfo(gfxOutput);
+  if (!gfx.processFound) {
+    throw new Error(
+      `No running Android process found for package "${packageName}" on ${deviceSerial}. Launch the app first.`,
+    );
+  }
+
   return {
     serial: deviceSerial,
     packageName,
-    gfx: parseGfxInfo(gfxOutput),
+    gfx,
     memory: parseMemInfo(memOutput),
   };
 }

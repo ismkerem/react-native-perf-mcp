@@ -1,6 +1,7 @@
 import {
   Profiler,
   createElement,
+  useEffect,
   useRef,
   type ProfilerOnRenderCallback,
   type ReactNode,
@@ -29,26 +30,43 @@ export function usePropDiffTracker(
 ): string[] {
   const activeClient = client ?? getPerfClient();
   const prevPropsRef = useRef<Record<string, unknown> | null>(null);
+  const enabled = Boolean(activeClient && activeClient.isEnabled);
 
-  if (!activeClient || !activeClient.isEnabled) {
-    return [];
-  }
+  const changed =
+    enabled && prevPropsRef.current
+      ? getChangedPropNames(prevPropsRef.current, props)
+      : [];
 
-  const changed = prevPropsRef.current
-    ? getChangedPropNames(prevPropsRef.current, props)
-    : [];
+  useEffect(() => {
+    if (enabled) {
+      prevPropsRef.current = props;
+    }
+  });
 
-  prevPropsRef.current = props;
   return changed;
 }
 
 export interface PerfProfilerProps {
   id: string;
   children: ReactNode;
+  changedProps?: string[];
   client?: TelemetryClient;
 }
 
-export function PerfProfiler({ id, children, client }: PerfProfilerProps) {
+function safeRoundMs(value: number): number {
+  if (!Number.isFinite(value) || value < 0) return 0;
+  return Math.round(value * 100) / 100;
+}
+
+export function PerfProfiler({
+  id,
+  children,
+  changedProps,
+  client,
+}: PerfProfilerProps) {
+  const changedPropsRef = useRef<string[] | undefined>(changedProps);
+  changedPropsRef.current = changedProps;
+
   const onRender: ProfilerOnRenderCallback = (
     profilerId,
     phase,
@@ -58,13 +76,17 @@ export function PerfProfiler({ id, children, client }: PerfProfilerProps) {
     const activeClient = client ?? getPerfClient();
     if (!activeClient || !activeClient.isEnabled) return;
 
+    const latestChangedProps = changedPropsRef.current;
     activeClient.record({
       type: "render",
       timestamp: Date.now(),
       componentName: profilerId,
       phase,
-      actualDurationMs: Math.round(actualDuration * 100) / 100,
-      baseDurationMs: Math.round(baseDuration * 100) / 100,
+      actualDurationMs: safeRoundMs(actualDuration),
+      baseDurationMs: safeRoundMs(baseDuration),
+      ...(latestChangedProps && latestChangedProps.length > 0
+        ? { changedProps: latestChangedProps }
+        : {}),
     });
   };
 

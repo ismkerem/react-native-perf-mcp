@@ -3,6 +3,7 @@ import { PerfBudgetSchema } from "@react-native-perf-mcp/shared";
 import { z } from "zod";
 import {
   getAndroidPerfSnapshot,
+  listAndroidDevices,
   measureAndroidColdStart,
 } from "./android/adb.js";
 import { groupFindingsByRule, scanPath } from "./analyzer/scanner.js";
@@ -69,6 +70,7 @@ export function createServer(store: TelemetryStore) {
           ? {
               targetPath: result.targetPath,
               scannedFiles: result.scannedFiles,
+              skippedFiles: result.skippedFiles,
               truncated: result.truncated,
               summary: result.summary,
               groupedFindings: groupFindingsByRule(result.findings),
@@ -190,17 +192,70 @@ export function createServer(store: TelemetryStore) {
   );
 
   server.registerTool(
+    "list_perf_snapshots",
+    {
+      description:
+        "List saved runtime performance snapshots and their summary event counts.",
+      inputSchema: z.object({}),
+    },
+    async () => ({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(store.listSnapshots(), null, 2),
+        },
+      ],
+    }),
+  );
+
+  server.registerTool(
     "clear_perf_telemetry",
     {
       description:
-        "Clear live runtime render and JS stall events while keeping saved snapshots intact.",
+        "Clear live runtime render and JS stall events (optionally scoped to one interactionName) while keeping saved snapshots intact.",
+      inputSchema: z.object({
+        interactionName: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional interaction tag to clear selectively"),
+      }),
+    },
+    async ({ interactionName }) => {
+      store.clearLiveEvents(interactionName);
+      return {
+        content: [
+          {
+            type: "text",
+            text: interactionName
+              ? `Live telemetry cleared for interaction "${interactionName}".`
+              : "Live telemetry buffer cleared.",
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    "android_list_devices",
+    {
+      description:
+        "List connected Android devices and emulators via adb devices.",
       inputSchema: z.object({}),
     },
     async () => {
-      store.clearLiveEvents();
-      return {
-        content: [{ type: "text", text: "Live telemetry buffer cleared." }],
-      };
+      try {
+        const devices = await listAndroidDevices();
+        return {
+          content: [{ type: "text", text: JSON.stringify({ devices }, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
     },
   );
 

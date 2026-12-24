@@ -1,50 +1,231 @@
 # react-native-perf-mcp
 
-An evidence-driven React Native performance platform built for AI coding agents. Provides a closed **Measure → Diagnose → Fix → Verify (`PASS`/`FAIL`)** loop with minimal token usage.
+**An evidence-driven React Native performance platform for AI coding agents.**
 
-## Packages
+Classic linters cannot see runtime slowness, and human-facing profilers emit megabytes of raw trace data that overwhelm LLM context windows. `react-native-perf-mcp` gives coding agents (Antigravity, Cursor, Claude Code, etc.) a low-token, closed-loop workflow:
 
-- **`packages/shared`** — Shared Zod schemas and TypeScript types (`TelemetryEvent`, `TelemetryBatch`, `PerfBudget`, `DEFAULT_COLLECTOR_PORT = 43127`).
-- **`packages/mcp-server`** — Stdio MCP server + local HTTP telemetry collector (`127.0.0.1:43127`), TypeScript AST static analyzer, Android `adb` metrics runner, and Hermes `.cpuprofile` trace distiller.
-- **`packages/runtime`** — Zero-native, `__DEV__`-only runtime collector (`TelemetryClient`, `PerfProfiler`, `startJsStallMonitor`, `usePropDiffTracker`).
-- **`skills/rn-performance/SKILL.md`** — Anti-slop agent skill that bans speculative memoization and enforces baseline/post-fix verification.
+**Measure → Diagnose → Fix → Verify (`PASS` / `FAIL`)**
+
+![Closed-loop workflow demo](docs/assets/closed-loop-demo.gif)
+
+---
+
+## Why This Exists
+
+- **No blind memoization:** Prevents AI-generated `useMemo` / `useCallback` / `React.memo` slop unless runtime telemetry proves a bottleneck.
+- **Built for LLM token budgets:** Groups repeated AST findings (`compact: true`) and distills multi-thousand-node `.cpuprofile` traces down to a few hundred tokens.
+- **Zero-native runtime collector:** Pure JS/TS, zero runtime dependencies (no `zod` in your app bundle), strictly `__DEV__`-only, safe in both Expo and bare React Native projects.
+- **Zero-code Android metrics:** Reads real frame jank (`gfxinfo`), memory (`meminfo`), and cold start (`am start -W`) directly through `adb`.
+- **Objective merge/verify gate:** Compares named `before` / `after` snapshots against configurable performance budgets and returns actionable recommendations.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  RN["React Native App (__DEV__)"] -->|POST /telemetry batch| HTTP["HTTP Collector (127.0.0.1:43127)"]
+  HTTP --> Store["TelemetryStore (in-memory, max 5,000 events)"]
+  ADB["Android Device / Emulator (adb)"] -->|execFile dumpsys / am start -W| MCP
+  SRC["TS / TSX Source Files"] -->|TypeScript Compiler API| AST["AST Static Analyzer (9 rules)"]
+  CPU[".cpuprofile Trace File"] -->|Self-time Aggregation| Distiller["Trace Distiller"]
+  Store --> MCP["MCP Server (stdio, @modelcontextprotocol/server v2)"]
+  AST --> MCP
+  Distiller --> MCP
+  MCP <-->|JSON-RPC over stdio| Agent["AI Coding Agent"]
+```
+
+### Monorepo Packages
+
+| Package | Purpose | Key Exports / Modules |
+| --- | --- | --- |
+| [`packages/shared`](packages/shared) | Shared Zod schemas & TypeScript contracts | `RenderEventSchema`, `JsStallEventSchema`, `TelemetryBatchSchema`, `PerfBudgetSchema`, `DEFAULT_COLLECTOR_PORT` (`43127`) |
+| [`packages/mcp-server`](packages/mcp-server) | Stdio MCP server + HTTP collector + analyzers | `createServer`, `TelemetryStore`, `startHttpCollector`, `scanPath`, `groupFindingsByRule`, `getAndroidPerfSnapshot`, `measureAndroidColdStart`, `distillCpuProfileFile` |
+| [`packages/runtime`](packages/runtime) | Zero-native, `__DEV__`-only telemetry collector | `initPerfCollector`, `TelemetryClient`, `PerfProfiler`, `startJsStallMonitor`, `usePropDiffTracker`, `getChangedPropNames`, `setActiveInteraction` |
+| [`skills/rn-performance/SKILL.md`](skills/rn-performance/SKILL.md) | Anti-slop agent workflow rules | Bans speculative memoization; enforces baseline capture and `PASS`/`FAIL` verification |
+
+---
+
+## Measured Performance & Token Efficiency
+
+All numbers below were measured locally on Node `v26.15.0` against the compiled `dist/` bundles (using `Buffer.byteLength / 4` as a rough token estimate):
+
+![Measured token compression](docs/assets/token-efficiency.gif)
+
+| Workload | Fixture | Execution Time | Raw Output | Compact / Distilled | Reduction |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `scan_static_antipatterns` | 12 TSX screens, 132 findings (60 high / 36 med / 36 low) | `22.77 ms` | `49,728 B` (~`12,432` tokens) | `6,105 B` (~`1,527` tokens) | **-87.7%** |
+| `distill_cpu_profile` | 2,500 nodes, 60,000 samples (synthetic Hermes-style trace) | `5.89 ms` | `685,481 B` (~`171,371` tokens) | `831 B` (~`208` tokens) | **-99.88%** |
+
+### Budget Gate Verification Output (Synthetic `scroll_feed` Scenario)
+
+Running `TelemetryStore.compareSnapshots("before", "after")` with default thresholds (`maxAvgRenderMs: 16.6`, `maxStallMs: 50`, `maxRenderRegressionPercent: 10`, `maxDurationRegressionPercent: 10`):
+
+| Metric | Before | After | Delta | Threshold | Status |
+| --- | ---: | ---: | ---: | ---: | :---: |
+| Total renders | `13` | `5` | **-61.54%** | `<= +10%` | PASS |
+| Total render duration | `292.6 ms` | `26.5 ms` | **-90.94%** | `<= +10%` | PASS |
+| Worst avg render | `23.0 ms` | `6.1 ms` | `-16.9 ms` | `<= 16.6 ms` | PASS |
+| JS thread stalls | `1` (`92 ms`) | `0` (`0 ms`) | `-92 ms` | `<= 50 ms` | PASS |
+
+> **Transparency note:** The `scroll_feed` runtime telemetry scenario, 12-screen TSX scan fixture, and `.cpuprofile` trace used for these benchmarks are synthetic local fixtures executed directly against the real compiled analyzers and store in `packages/mcp-server/dist/`. Real-app numbers will vary with component tree size and device hardware.
+
+---
 
 ## Quick Start
+
+### 1. Build the Monorepo
 
 ```bash
 pnpm install
 pnpm -r build
 ```
 
-Copy `mcp_config.example.json` to your agent's MCP config (e.g. `.agents/mcp_config.json`) and replace the placeholder path with your local build path.
+### 2. Configure Your AI Agent (MCP)
 
-## MCP Tools
+Copy [`mcp_config.example.json`](mcp_config.example.json) into your agent's MCP config (for example `.agents/mcp_config.json`, which is gitignored) and replace the placeholder path with the absolute path to `packages/mcp-server/dist/stdio.js`:
 
-| Tool | Purpose |
-| --- | --- |
-| `ping_rn_perf` | Verify MCP server connectivity |
-| `scan_static_antipatterns` | AST scan for React Native performance leads (supports `compact: true`) |
-| `get_perf_hotspots` | Top expensive runtime components and JS thread stalls (filterable by `interactionName`) |
-| `take_perf_snapshot` | Save a named baseline/post-fix summary snapshot |
-| `compare_perf_snapshots` | Compute before/after deltas and evaluate a `PASS`/`FAIL` performance budget |
-| `clear_perf_telemetry` | Clear live telemetry buffer while keeping saved snapshots |
-| `android_get_perf_snapshot` | Zero-code `adb dumpsys gfxinfo` + `meminfo` snapshot |
-| `android_measure_cold_start` | Cold start timing via `adb shell am start -W` |
-| `distill_cpu_profile` | Distill a `.cpuprofile` JSON file into top self-time hot functions |
+```json
+{
+  "mcpServers": {
+    "rn-perf-mcp": {
+      "command": "node",
+      "args": [
+        "/ABSOLUTE/PATH/TO/react-native-perf-mcp/packages/mcp-server/dist/stdio.js"
+      ]
+    }
+  }
+}
+```
 
-## Runtime Collector (`__DEV__` only)
+### 3. Attach the `__DEV__` Runtime Collector (Optional)
+
+Required only for live JS render & stall telemetry (`get_perf_hotspots`, `take_perf_snapshot`, `compare_perf_snapshots`). Android `adb`, AST scanning, and `.cpuprofile` distillation work with zero app code changes.
 
 ```ts
-import { initPerfCollector, startJsStallMonitor, setActiveInteraction } from "@react-native-perf-mcp/runtime";
+import {
+  PerfProfiler,
+  initPerfCollector,
+  setActiveInteraction,
+  startJsStallMonitor,
+  usePropDiffTracker,
+} from "@react-native-perf-mcp/runtime";
 
-initPerfCollector({ appName: "MyApp" });
-const stopStallMonitor = startJsStallMonitor({ screenName: "Feed" });
+initPerfCollector({
+  appName: "MyApp",
+  maxBatchSize: 50,
+  flushIntervalMs: 2000,
+});
+
+const stopStallMonitor = startJsStallMonitor({
+  intervalMs: 100,
+  thresholdMs: 50,
+  maxStallGapMs: 5000,
+  screenName: "FeedScreen",
+  isPaused: () => AppState.currentState !== "active",
+});
 
 setActiveInteraction("scroll_feed");
 ```
 
-The collector is a strict no-op when `__DEV__` is not `true`, and silently drops network errors when the MCP server is offline.
+#### Android Emulator / Physical Device Connection
+
+On Android, `127.0.0.1` inside the emulator or phone refers to the device itself rather than your computer. Either run:
+
+```bash
+adb reverse tcp:43127 tcp:43127
+```
+
+or pass the emulator host loopback address explicitly:
+
+```ts
+initPerfCollector({
+  endpoint: "http://10.0.2.2:43127/telemetry",
+});
+```
+
+- **Production-safe:** When `globalThis.__DEV__ !== true`, `TelemetryClient` never starts timers and `record()` is a strict no-op.
+- **Fault-tolerant & bounded:** Uses an `AbortController` timeout (`3s`), caps the offline queue (`maxQueueSize: 1000`), re-queues failed batches on network/5xx errors, and sanitizes `NaN`/negative durations.
+- **StrictMode-safe:** `usePropDiffTracker` updates its previous-props ref inside `useEffect` so React 18/19 double-renders in `__DEV__` do not swallow prop changes.
+- **Zero JSX requirement:** `PerfProfiler` uses `React.createElement` internally so no extra Babel/JSX config is needed.
+- **Localhost only:** The collector binds strictly to `127.0.0.1:43127` (override port with `RN_PERF_PORT`).
+
+---
+
+## MCP Tool Reference (11 Tools)
+
+| Tool | Inputs (defaults) | Description |
+| --- | --- | --- |
+| `ping_rn_perf` | `message?` | Verify MCP server connectivity and echo an optional message |
+| `scan_static_antipatterns` | `targetPath`, `maxFindings?` (`25`), `compact?` (`false`) | AST scan of a file or directory (max 200 files); `compact: true` groups repeated rules to cut token usage |
+| `get_perf_hotspots` | `limit?` (`10`), `interactionName?` | Return top N most expensive runtime components and JS stall totals |
+| `take_perf_snapshot` | `name`, `resetAfter?` (`false`), `interactionName?` | Save current live telemetry summary under a named snapshot (`before`, `after`, etc.) |
+| `list_perf_snapshots` | `{}` | List all saved snapshots and their event counts |
+| `compare_perf_snapshots` | `beforeName`, `afterName`, `budget?` | Compute component & overall deltas, evaluate `PASS`/`FAIL` budget checks, and emit recommendations |
+| `clear_perf_telemetry` | `interactionName?` | Clear live render/stall events (all or one interaction) while preserving saved snapshots |
+| `android_list_devices` | `{}` | List connected Android devices and emulators via `adb devices` |
+| `android_get_perf_snapshot` | `packageName`, `serial?`, `resetGfx?` (`false`) | Run `adb shell dumpsys gfxinfo` + `meminfo` in parallel via `execFile` |
+| `android_measure_cold_start` | `packageName`, `activityName?` (`.MainActivity`), `serial?` | Force-stop app and measure `TotalTime` / `WaitTime` via `adb shell am start -W` |
+| `distill_cpu_profile` | `filePath`, `topN?` (`10`), `includeInternal?` (`false`) | Distill a Hermes/Chrome `.cpuprofile` JSON file into top self-time functions |
+
+### Default Performance Budget (`compare_perf_snapshots`)
+
+| Field | Default | Meaning |
+| --- | ---: | --- |
+| `maxAvgRenderMs` | `16.6` | 60 FPS single-frame budget for the slowest component's average render |
+| `maxStallMs` | `50` | Maximum allowed single JS thread stall |
+| `maxRenderRegressionPercent` | `10` | Maximum allowed `%` increase in total render count vs baseline |
+| `maxDurationRegressionPercent` | `10` | Maximum allowed `%` increase in total render duration vs baseline |
+| `maxTotalRenders` | *(optional)* | Optional hard cap on total render count |
+
+---
+
+## Static AST Rules (9 Rules)
+
+Findings from `scan_static_antipatterns` are **investigation leads**, not proof of runtime slowness.
+
+| Rule ID | Severity | What It Detects |
+| --- | :---: | --- |
+| `flatlist-inline-render-item` | `high` | Inline arrow/function passed to `FlatList`, `Animated.FlatList`, or `SectionList` `renderItem` |
+| `scrollview-map-list` | `high` | `Array.map()` inside a `ScrollView` (unvirtualized list; excludes event handlers & `.join()`) |
+| `context-provider-inline-value` | `high` | Inline object literal passed to `*.Provider` `value` |
+| `zustand-unscoped-store-hook` | `high` | `use*Store()` called with no selector argument |
+| `use-effect-sync-set-state` | `high` | Unconditional `set*()` call inside `useEffect` / `React.useEffect` (excludes `setTimeout`/`setNativeProps`/etc.) |
+| `flatlist-missing-key-extractor` | `medium` | `FlatList`, `Animated.FlatList`, or `SectionList` missing `keyExtractor` (when no spread props) |
+| `heavy-barrel-import` | `medium` | Default/namespace import of `lodash`/`moment`, or named import from `lodash` |
+| `reanimated-run-on-js-import` | `medium` | Importing `runOnJS` from `react-native-reanimated` |
+| `inline-object-style-prop` | `low` | Inline object literal passed to JSX `style` prop |
+
+---
+
+## HTTP Collector Endpoints
+
+The MCP server runs an embedded HTTP server on `http://127.0.0.1:43127` (configurable via `RN_PERF_PORT`):
+
+- `GET /health` → `{ status: "ok", port, counts: { renders, stalls, snapshots } }`
+- `POST /telemetry` → validates payload against `TelemetryBatchSchema` (1 MB body limit, 1–500 events/batch) and responds `202 Accepted`
+
+> **Note:** In `stdio` MCP mode, `stdout` is strictly reserved for JSON-RPC messages. All server logs are written exclusively to `stderr`.
+
+---
+
+## Security Notes
+
+- Android `adb` commands use `node:child_process` `execFile` (no shell interpolation) and validate `packageName`, `activityName`, and device `serial` against strict regex allowlists.
+- Personal paths in `.agents/mcp_config.json` and `.env` files are excluded via `.gitignore`; only `mcp_config.example.json` is committed.
+- Telemetry collector binds to loopback (`127.0.0.1`) only and enforces a 1 MB (`413 Payload Too Large`) request limit.
+
+## Verification
+
+```bash
+pnpm install
+pnpm -r build
+pnpm -r typecheck
+pnpm --filter @react-native-perf-mcp/mcp-server test
+```
+
+---
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).

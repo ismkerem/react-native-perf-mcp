@@ -6,6 +6,7 @@ import type {
 } from "@react-native-perf-mcp/shared";
 
 const MAX_EVENTS = 5000;
+const MAX_SNAPSHOTS = 100;
 
 const DEFAULT_PERF_BUDGET = {
   maxAvgRenderMs: 16.6,
@@ -22,6 +23,7 @@ export interface ComponentStats {
   nestedUpdateCount: number;
   totalDurationMs: number;
   avgDurationMs: number;
+  avgUpdateDurationMs: number | null;
   maxDurationMs: number;
   topChangedProps: { prop: string; count: number }[];
 }
@@ -74,11 +76,12 @@ function round2(value: number): number {
 }
 
 function percentChange(before: number, after: number): number | null {
-  if (before === 0) return null;
+  if (before === 0) return after === 0 ? 0 : null;
   return round2(((after - before) / before) * 100);
 }
 
 function evaluatePerfBudget(
+  before: TelemetrySummary,
   after: TelemetrySummary,
   componentDiffs: ComponentDiff[],
   overallRenderChangePercent: number | null,
@@ -100,10 +103,42 @@ function evaluatePerfBudget(
   const checks: BudgetCheck[] = [];
   const recommendations = new Set<string>();
 
-  const slowestComponent = [...after.components].sort(
-    (a, b) => b.avgDurationMs - a.avgDurationMs,
-  )[0];
-  const worstAvgRenderMs = slowestComponent?.avgDurationMs ?? 0;
+  if (after.totalRenderEvents === 0 && after.totalStallEvents === 0) {
+    const message =
+      "After snapshot contains no telemetry events; reproduce the target interaction before verifying.";
+    checks.push({
+      metric: "afterEventCount",
+      actual: 0,
+      threshold: 1,
+      passed: false,
+      message,
+    });
+    recommendations.add(
+      "Ensure the interaction ran with the matching interactionName (or without filtering) before calling take_perf_snapshot.",
+    );
+    return {
+      status: "FAIL",
+      checks,
+      violations: [message],
+      recommendations: [...recommendations],
+    };
+  }
+
+  const updateComponents = after.components.filter(
+    (c) => c.avgUpdateDurationMs !== null,
+  );
+  const usingUpdates = updateComponents.length > 0;
+  const slowestComponent = usingUpdates
+    ? [...updateComponents].sort(
+        (a, b) => (b.avgUpdateDurationMs ?? 0) - (a.avgUpdateDurationMs ?? 0),
+      )[0]
+    : [...after.components].sort(
+        (a, b) => b.avgDurationMs - a.avgDurationMs,
+      )[0];
+  const worstAvgRenderMs = usingUpdates
+    ? (slowestComponent?.avgUpdateDurationMs ?? 0)
+    : (slowestComponent?.avgDurationMs ?? 0);
+  const avgScope = usingUpdates ? "update" : "render";
   const avgPassed = worstAvgRenderMs <= effective.maxAvgRenderMs;
   checks.push({
     metric: "maxAvgRenderMs",
@@ -111,8 +146,8 @@ function evaluatePerfBudget(
     threshold: effective.maxAvgRenderMs,
     passed: avgPassed,
     message: avgPassed
-      ? `Worst avg render (${round2(worstAvgRenderMs)}ms) is within ${effective.maxAvgRenderMs}ms frame budget.`
-      : `${slowestComponent?.componentName} avg render (${round2(worstAvgRenderMs)}ms) exceeds ${effective.maxAvgRenderMs}ms budget.`,
+      ? `Worst avg ${avgScope} (${round2(worstAvgRenderMs)}ms) is within ${effective.maxAvgRenderMs}ms frame budget.`
+      : `${slowestComponent?.componentName} avg ${avgScope} (${round2(worstAvgRenderMs)}ms) exceeds ${effective.maxAvgRenderMs}ms budget.`,
   });
   if (!avgPassed && slowestComponent) {
     const propsHint =
@@ -120,7 +155,7 @@ function evaluatePerfBudget(
         ? ` Top changed props: ${slowestComponent.topChangedProps.map((p) => p.prop).join(", ")}.`
         : "";
     recommendations.add(
-      `Profile ${slowestComponent.componentName} (avg ${slowestComponent.avgDurationMs}ms) to reduce per-render work or stabilize props.${propsHint}`,
+      `Profile ${slowestComponent.componentName} (avg ${avgScope} ${round2(worstAvgRenderMs)}ms) to reduce per-render work or stabilize props.${propsHint}`,
     );
   }
 
@@ -140,17 +175,22 @@ function evaluatePerfBudget(
     );
   }
 
+  const renderRegressedFromZero =
+    before.totalRenderEvents === 0 && after.totalRenderEvents > 0;
   const renderRegPassed =
-    overallRenderChangePercent === null ||
-    overallRenderChangePercent <= effective.maxRenderRegressionPercent;
+    !renderRegressedFromZero &&
+    (overallRenderChangePercent === null ||
+      overallRenderChangePercent <= effective.maxRenderRegressionPercent);
   checks.push({
     metric: "maxRenderRegressionPercent",
     actual: overallRenderChangePercent,
     threshold: effective.maxRenderRegressionPercent,
     passed: renderRegPassed,
-    message: renderRegPassed
-      ? `Total render count change (${overallRenderChangePercent ?? 0}%) is within +${effective.maxRenderRegressionPercent}% limit.`
-      : `Total render count regressed by +${overallRenderChangePercent}% (limit: +${effective.maxRenderRegressionPercent}%).`,
+    message: renderRegressedFromZero
+      ? `Total render count regressed from 0 baseline renders to ${after.totalRenderEvents}.`
+      : renderRegPassed
+        ? `Total render count change (${overallRenderChangePercent ?? 0}%) is within +${effective.maxRenderRegressionPercent}% limit.`
+        : `Total render count regressed by +${overallRenderChangePercent}% (limit: +${effective.maxRenderRegressionPercent}%).`,
   });
   if (!renderRegPassed) {
     const regressed = componentDiffs
@@ -163,17 +203,30 @@ function evaluatePerfBudget(
     }
   }
 
+  const beforeTotalRenderMs = before.components.reduce(
+    (sum, c) => sum + c.totalDurationMs,
+    0,
+  );
+  const afterTotalRenderMs = after.components.reduce(
+    (sum, c) => sum + c.totalDurationMs,
+    0,
+  );
+  const durationRegressedFromZero =
+    beforeTotalRenderMs === 0 && afterTotalRenderMs > 0;
   const durationRegPassed =
-    overallDurationChangePercent === null ||
-    overallDurationChangePercent <= effective.maxDurationRegressionPercent;
+    !durationRegressedFromZero &&
+    (overallDurationChangePercent === null ||
+      overallDurationChangePercent <= effective.maxDurationRegressionPercent);
   checks.push({
     metric: "maxDurationRegressionPercent",
     actual: overallDurationChangePercent,
     threshold: effective.maxDurationRegressionPercent,
     passed: durationRegPassed,
-    message: durationRegPassed
-      ? `Total render duration change (${overallDurationChangePercent ?? 0}%) is within +${effective.maxDurationRegressionPercent}% limit.`
-      : `Total render duration regressed by +${overallDurationChangePercent}% (limit: +${effective.maxDurationRegressionPercent}%).`,
+    message: durationRegressedFromZero
+      ? `Total render duration regressed from 0ms baseline to ${round2(afterTotalRenderMs)}ms.`
+      : durationRegPassed
+        ? `Total render duration change (${overallDurationChangePercent ?? 0}%) is within +${effective.maxDurationRegressionPercent}% limit.`
+        : `Total render duration regressed by +${overallDurationChangePercent}% (limit: +${effective.maxDurationRegressionPercent}%).`,
   });
   if (!durationRegPassed) {
     const regressed = componentDiffs
@@ -198,6 +251,14 @@ function evaluatePerfBudget(
         ? `Total renders (${after.totalRenderEvents}) is within cap (${effective.maxTotalRenders}).`
         : `Total renders (${after.totalRenderEvents}) exceeds cap (${effective.maxTotalRenders}).`,
     });
+    if (!totalRendersPassed) {
+      const topRenderer = [...after.components].sort(
+        (a, b) => b.renderCount - a.renderCount,
+      )[0];
+      recommendations.add(
+        `Total renders (${after.totalRenderEvents}) exceeded cap (${effective.maxTotalRenders}). Inspect ${topRenderer?.componentName ?? "top components"} for avoidable re-renders.`,
+      );
+    }
   }
 
   const nestedCount = after.components.reduce(
@@ -243,9 +304,18 @@ export class TelemetryStore {
     return { accepted: batch.events.length };
   }
 
-  clearLiveEvents(): void {
-    this.renderEvents = [];
-    this.stallEvents = [];
+  clearLiveEvents(interactionName?: string): void {
+    if (!interactionName) {
+      this.renderEvents = [];
+      this.stallEvents = [];
+      return;
+    }
+    this.renderEvents = this.renderEvents.filter(
+      (ev) => ev.interactionName !== interactionName,
+    );
+    this.stallEvents = this.stallEvents.filter(
+      (ev) => ev.interactionName !== interactionName,
+    );
   }
 
   getLiveCounts(): { renders: number; stalls: number; snapshots: number } {
@@ -280,6 +350,8 @@ export class TelemetryStore {
         updateCount: number;
         nestedUpdateCount: number;
         totalDurationMs: number;
+        updateDurationMs: number;
+        updateEvents: number;
         maxDurationMs: number;
         propCounts: Map<string, number>;
       }
@@ -294,6 +366,8 @@ export class TelemetryStore {
           updateCount: 0,
           nestedUpdateCount: 0,
           totalDurationMs: 0,
+          updateDurationMs: 0,
+          updateEvents: 0,
           maxDurationMs: 0,
           propCounts: new Map(),
         };
@@ -302,8 +376,16 @@ export class TelemetryStore {
 
       entry.renderCount += 1;
       if (ev.phase === "mount") entry.mountCount += 1;
-      if (ev.phase === "update") entry.updateCount += 1;
-      if (ev.phase === "nested-update") entry.nestedUpdateCount += 1;
+      if (ev.phase === "update") {
+        entry.updateCount += 1;
+        entry.updateDurationMs += ev.actualDurationMs;
+        entry.updateEvents += 1;
+      }
+      if (ev.phase === "nested-update") {
+        entry.nestedUpdateCount += 1;
+        entry.updateDurationMs += ev.actualDurationMs;
+        entry.updateEvents += 1;
+      }
 
       entry.totalDurationMs += ev.actualDurationMs;
       if (ev.actualDurationMs > entry.maxDurationMs) {
@@ -330,6 +412,10 @@ export class TelemetryStore {
         nestedUpdateCount: entry.nestedUpdateCount,
         totalDurationMs: round2(entry.totalDurationMs),
         avgDurationMs: round2(entry.totalDurationMs / entry.renderCount),
+        avgUpdateDurationMs:
+          entry.updateEvents > 0
+            ? round2(entry.updateDurationMs / entry.updateEvents)
+            : null,
         maxDurationMs: round2(entry.maxDurationMs),
         topChangedProps,
       });
@@ -373,15 +459,34 @@ export class TelemetryStore {
       name,
       summary: this.computeSummary(interactionName),
     };
+    if (this.snapshots.has(name)) {
+      this.snapshots.delete(name);
+    } else if (this.snapshots.size >= MAX_SNAPSHOTS) {
+      const oldest = this.snapshots.keys().next().value;
+      if (oldest !== undefined) {
+        this.snapshots.delete(oldest);
+      }
+    }
     this.snapshots.set(name, snapshot);
     if (resetAfter) {
-      this.clearLiveEvents();
+      this.clearLiveEvents(interactionName);
     }
     return snapshot;
   }
 
   listSnapshotNames(): string[] {
     return [...this.snapshots.keys()];
+  }
+
+  listSnapshots() {
+    return [...this.snapshots.values()].map((s) => ({
+      name: s.name,
+      capturedAt: s.summary.capturedAt,
+      interactionName: s.summary.interactionName,
+      totalRenderEvents: s.summary.totalRenderEvents,
+      totalStallEvents: s.summary.totalStallEvents,
+      maxStallMs: s.summary.maxStallMs,
+    }));
   }
 
   compareSnapshots(
@@ -398,6 +503,13 @@ export class TelemetryStore {
         .join(", ");
       throw new Error(
         `Snapshot not found: ${missing}. Available: ${this.listSnapshotNames().join(", ") || "none"}`,
+      );
+    }
+
+    const warnings: string[] = [];
+    if (before.summary.interactionName !== after.summary.interactionName) {
+      warnings.push(
+        `Interaction mismatch: "${before.summary.interactionName ?? "all"}" vs "${after.summary.interactionName ?? "all"}".`,
       );
     }
 
@@ -454,6 +566,7 @@ export class TelemetryStore {
     );
 
     const budgetResult = evaluatePerfBudget(
+      before.summary,
       after.summary,
       componentDiffs,
       renderChangePercent,
@@ -466,6 +579,7 @@ export class TelemetryStore {
       afterName,
       beforeInteraction: before.summary.interactionName,
       afterInteraction: after.summary.interactionName,
+      ...(warnings.length > 0 ? { warnings } : {}),
       budgetResult,
       overall: {
         beforeTotalRenders: before.summary.totalRenderEvents,
@@ -476,8 +590,13 @@ export class TelemetryStore {
         durationChangePercent,
         beforeStalls: before.summary.totalStallEvents,
         afterStalls: after.summary.totalStallEvents,
+        stallCountDelta:
+          after.summary.totalStallEvents - before.summary.totalStallEvents,
         beforeTotalStallMs: before.summary.totalStallMs,
         afterTotalStallMs: after.summary.totalStallMs,
+        totalStallMsDelta: round2(
+          after.summary.totalStallMs - before.summary.totalStallMs,
+        ),
       },
       components: componentDiffs,
     };

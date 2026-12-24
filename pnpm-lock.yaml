@@ -39,9 +39,6 @@ importers:
 
   packages/runtime:
     dependencies:
-      '@react-native-perf-mcp/shared':
-        specifier: workspace:*
-        version: link:../shared
       react:
         specifier: '>=18'
         version: 19.3.1

@@ -1,5 +1,7 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
+
+const MAX_PROFILE_BYTES = 50_000_000;
 
 export interface CpuProfileCallFrame {
   functionName?: string;
@@ -32,12 +34,19 @@ export interface HotFunction {
 
 export interface DistilledCpuProfile {
   totalDurationMs: number;
+  filteredTimeMs: number;
+  filteredTimePercent: number;
   totalSamples: number;
   uniqueNodes: number;
   topFunctions: HotFunction[];
 }
 
-const IGNORED_NAMES = new Set(["(root)", "(program)", "(idle)", "(garbage collector)"]);
+const IGNORED_NAMES = new Set([
+  "(root)",
+  "(program)",
+  "(idle)",
+  "(garbage collector)",
+]);
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -45,7 +54,8 @@ function round2(value: number): number {
 
 function formatLocation(frame?: CpuProfileCallFrame): string {
   if (!frame?.url) return "(native/unknown)";
-  const base = frame.url.split(/[\\/]/).pop() ?? frame.url;
+  const withoutQuery = frame.url.split(/[?#]/, 1)[0] ?? frame.url;
+  const base = withoutQuery.split(/[\\/]/).pop() ?? withoutQuery;
   const line = typeof frame.lineNumber === "number" ? frame.lineNumber + 1 : 0;
   return line > 0 ? `${base}:${line}` : base;
 }
@@ -55,6 +65,10 @@ export function distillCpuProfileData(
   topN = 10,
   includeInternal = false,
 ): DistilledCpuProfile {
+  if (!Array.isArray(profile.nodes) || profile.nodes.length === 0) {
+    throw new Error("Invalid .cpuprofile format: nodes array is empty.");
+  }
+
   const nodeMap = new Map<number, CpuProfileNode>();
   for (const node of profile.nodes) {
     nodeMap.set(node.id, node);
@@ -97,11 +111,13 @@ export function distillCpuProfileData(
     string,
     { functionName: string; location: string; selfUs: number; hits: number }
   >();
+  let filteredUs = 0;
 
   for (const [nodeId, us] of selfTimeUs.entries()) {
     const node = nodeMap.get(nodeId);
     const rawName = node?.callFrame?.functionName?.trim() || "(anonymous)";
     if (!includeInternal && IGNORED_NAMES.has(rawName)) {
+      filteredUs += us;
       continue;
     }
 
@@ -137,6 +153,8 @@ export function distillCpuProfileData(
 
   return {
     totalDurationMs: round2(totalTimeUs / 1000),
+    filteredTimeMs: round2(filteredUs / 1000),
+    filteredTimePercent: round2((filteredUs / denominator) * 100),
     totalSamples:
       samples.length > 0
         ? samples.length
@@ -152,8 +170,22 @@ export async function distillCpuProfileFile(
   includeInternal = false,
 ): Promise<DistilledCpuProfile & { file: string }> {
   const resolved = path.resolve(filePath);
+  const info = await stat(resolved);
+  if (info.size > MAX_PROFILE_BYTES) {
+    throw new Error(
+      `Profile file is too large (${Math.round(info.size / 1_000_000)} MB). Limit is ${MAX_PROFILE_BYTES / 1_000_000} MB.`,
+    );
+  }
+
   const rawText = await readFile(resolved, "utf8");
-  const parsed = JSON.parse(rawText) as RawCpuProfile;
+  let parsed: RawCpuProfile;
+  try {
+    parsed = JSON.parse(rawText) as RawCpuProfile;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid .cpuprofile JSON: ${message}`);
+  }
+
   if (!parsed || !Array.isArray(parsed.nodes)) {
     throw new Error("Invalid .cpuprofile format: missing nodes array.");
   }

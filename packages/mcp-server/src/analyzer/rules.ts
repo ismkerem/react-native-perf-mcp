@@ -4,6 +4,25 @@ import type { PerfFinding } from "./types.js";
 const STORE_HOOK_PATTERN = /^use[A-Z]\w*Store$/;
 const SETTER_CALL_PATTERN = /^set[A-Z]\w*$/;
 const HEAVY_IMPORT_PACKAGES = new Set(["lodash", "moment"]);
+const FLATLIST_TAG_NAMES = new Set([
+  "FlatList",
+  "Animated.FlatList",
+  "SectionList",
+  "Animated.SectionList",
+]);
+const NON_STATE_SETTER_NAMES = new Set([
+  "setTimeout",
+  "setInterval",
+  "setImmediate",
+  "setNativeProps",
+  "setFocus",
+  "setAttribute",
+  "setItem",
+  "setHeader",
+  "setValue",
+  "setStatusBarStyle",
+  "setStatusBarHidden",
+]);
 
 function getPosition(sourceFile: ts.SourceFile, node: ts.Node) {
   const { line, character } = sourceFile.getLineAndCharacterOfPosition(
@@ -25,26 +44,69 @@ function getJsxTagName(
   return null;
 }
 
-function findMapCall(node: ts.Node): ts.CallExpression | null {
+function isUseEffectCall(expr: ts.Expression): boolean {
+  if (ts.isIdentifier(expr) && expr.text === "useEffect") {
+    return true;
+  }
+  return (
+    ts.isPropertyAccessExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    expr.expression.text === "React" &&
+    expr.name.text === "useEffect"
+  );
+}
+
+function isEventHandlerAttribute(node: ts.Node): boolean {
+  return (
+    ts.isJsxAttribute(node) &&
+    ts.isIdentifier(node.name) &&
+    /^on[A-Z]/.test(node.name.text)
+  );
+}
+
+function isChainedWithJoin(call: ts.CallExpression): boolean {
+  const parent = call.parent;
+  return (
+    ts.isPropertyAccessExpression(parent) &&
+    parent.expression === call &&
+    parent.name.text === "join"
+  );
+}
+
+function collectMapCallsInsideScrollView(
+  node: ts.Node,
+  sourceFile: ts.SourceFile,
+  out: ts.CallExpression[],
+): void {
+  if (isEventHandlerAttribute(node)) {
+    return;
+  }
+
+  if (ts.isJsxElement(node)) {
+    const nestedTag = getJsxTagName(node.openingElement.tagName, sourceFile);
+    if (nestedTag === "ScrollView") {
+      return;
+    }
+  }
+
   if (
     ts.isCallExpression(node) &&
     ts.isPropertyAccessExpression(node.expression) &&
-    node.expression.name.text === "map"
+    node.expression.name.text === "map" &&
+    !isChainedWithJoin(node)
   ) {
-    return node;
+    out.push(node);
+    return;
   }
 
-  let found: ts.CallExpression | null = null;
   ts.forEachChild(node, (child) => {
-    if (!found) {
-      found = findMapCall(child);
-    }
+    collectMapCallsInsideScrollView(child, sourceFile, out);
   });
-  return found;
 }
 
 function checkFlatList(
   node: ts.JsxOpeningLikeElement,
+  tagName: string,
   sourceFile: ts.SourceFile,
   displayPath: string,
   findings: PerfFinding[],
@@ -78,8 +140,7 @@ function checkFlatList(
         ...getPosition(sourceFile, attr),
         rule: "flatlist-inline-render-item",
         severity: "high",
-        message:
-          "FlatList uses an inline renderItem function, creating a new reference on every parent render.",
+        message: `${tagName} uses an inline renderItem function, creating a new reference on every parent render.`,
         suggestion:
           "Extract renderItem to a memoized function (useCallback) or a separate memoized item component.",
       });
@@ -92,7 +153,7 @@ function checkFlatList(
       ...getPosition(sourceFile, node),
       rule: "flatlist-missing-key-extractor",
       severity: "medium",
-      message: "FlatList is missing an explicit keyExtractor prop.",
+      message: `${tagName} is missing an explicit keyExtractor prop.`,
       suggestion:
         "Add a stable keyExtractor unless list items already expose a unique 'key' or 'id' field.",
     });
@@ -164,21 +225,21 @@ function checkScrollViewMap(
   displayPath: string,
   findings: PerfFinding[],
 ) {
+  const mapCalls: ts.CallExpression[] = [];
   for (const child of node.children) {
-    const mapCall = findMapCall(child);
-    if (mapCall) {
-      findings.push({
-        file: displayPath,
-        ...getPosition(sourceFile, mapCall),
-        rule: "scrollview-map-list",
-        severity: "high",
-        message:
-          "Array.map() is used inside a ScrollView, rendering all items eagerly without virtualization.",
-        suggestion:
-          "If the list can grow beyond a small fixed count, switch to FlatList or FlashList.",
-      });
-      break;
-    }
+    collectMapCallsInsideScrollView(child, sourceFile, mapCalls);
+  }
+  for (const mapCall of mapCalls) {
+    findings.push({
+      file: displayPath,
+      ...getPosition(sourceFile, mapCall),
+      rule: "scrollview-map-list",
+      severity: "high",
+      message:
+        "Array.map() is used inside a ScrollView, rendering all items eagerly without virtualization.",
+      suggestion:
+        "If the list can grow beyond a small fixed count, switch to FlatList or FlashList.",
+    });
   }
 }
 
@@ -221,7 +282,14 @@ function checkImportDeclaration(
     const hasNamespaceImport = Boolean(
       clause.namedBindings && ts.isNamespaceImport(clause.namedBindings),
     );
-    if (hasDefaultImport || hasNamespaceImport) {
+    const hasNamedImport =
+      moduleName === "lodash" &&
+      Boolean(
+        clause.namedBindings &&
+          ts.isNamedImports(clause.namedBindings) &&
+          clause.namedBindings.elements.length > 0,
+      );
+    if (hasDefaultImport || hasNamespaceImport || hasNamedImport) {
       findings.push({
         file: displayPath,
         ...getPosition(sourceFile, node),
@@ -263,7 +331,7 @@ function checkUseEffectSyncSetState(
   displayPath: string,
   findings: PerfFinding[],
 ) {
-  if (!ts.isIdentifier(node.expression) || node.expression.text !== "useEffect") {
+  if (!isUseEffectCall(node.expression)) {
     return;
   }
 
@@ -280,19 +348,24 @@ function checkUseEffectSyncSetState(
     if (
       ts.isExpressionStatement(statement) &&
       ts.isCallExpression(statement.expression) &&
-      ts.isIdentifier(statement.expression.expression) &&
-      SETTER_CALL_PATTERN.test(statement.expression.expression.text)
+      ts.isIdentifier(statement.expression.expression)
     ) {
-      findings.push({
-        file: displayPath,
-        ...getPosition(sourceFile, statement),
-        rule: "use-effect-sync-set-state",
-        severity: "high",
-        message: `${statement.expression.expression.text}() is called unconditionally inside useEffect, risking an extra render pass or effect cascade.`,
-        suggestion:
-          "Derive the value during render instead of syncing it into state via useEffect, or move the update into the originating event handler.",
-      });
-      break;
+      const calleeName = statement.expression.expression.text;
+      if (
+        SETTER_CALL_PATTERN.test(calleeName) &&
+        !NON_STATE_SETTER_NAMES.has(calleeName)
+      ) {
+        findings.push({
+          file: displayPath,
+          ...getPosition(sourceFile, statement),
+          rule: "use-effect-sync-set-state",
+          severity: "high",
+          message: `${calleeName}() is called unconditionally inside useEffect, risking an extra render pass or effect cascade.`,
+          suggestion:
+            "Derive the value during render instead of syncing it into state via useEffect, or move the update into the originating event handler.",
+        });
+        break;
+      }
     }
   }
 }
@@ -311,8 +384,8 @@ export function analyzeSourceFile(
     if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
       const tagName = getJsxTagName(node.tagName, sourceFile);
 
-      if (tagName === "FlatList") {
-        checkFlatList(node, sourceFile, displayPath, findings);
+      if (tagName && FLATLIST_TAG_NAMES.has(tagName)) {
+        checkFlatList(node, tagName, sourceFile, displayPath, findings);
       }
       if (tagName && tagName.endsWith(".Provider")) {
         checkContextProvider(node, tagName, sourceFile, displayPath, findings);

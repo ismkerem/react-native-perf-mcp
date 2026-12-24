@@ -29,6 +29,36 @@ const SEVERITY_RANK: Record<Severity, number> = {
   low: 2,
 };
 
+const RULE_SUMMARIES: Record<string, string> = {
+  "flatlist-inline-render-item":
+    "Virtualized list uses an inline renderItem function, creating a new reference on every parent render.",
+  "flatlist-missing-key-extractor":
+    "Virtualized list is missing an explicit keyExtractor prop.",
+  "scrollview-map-list":
+    "Array.map() is used inside a ScrollView, rendering items eagerly without virtualization.",
+  "context-provider-inline-value":
+    "Context Provider passes an inline object literal to 'value', causing consumers to re-render on every parent render.",
+  "zustand-unscoped-store-hook":
+    "Store hook is called without a selector, subscribing the component to the entire store.",
+  "use-effect-sync-set-state":
+    "State setter is called unconditionally inside useEffect, risking an extra render pass or effect cascade.",
+  "heavy-barrel-import":
+    "Full package import increases JS bundle size and startup parse time.",
+  "reanimated-run-on-js-import":
+    "runOnJS crosses from the UI thread back to the JS thread, which can trigger jank under heavy animations.",
+  "inline-object-style-prop":
+    "Inline object literal passed to the style prop.",
+};
+
+function isSupportedSourceFile(fileName: string): boolean {
+  return (
+    SUPPORTED_EXTS.has(path.extname(fileName)) &&
+    !fileName.endsWith(".d.ts") &&
+    !fileName.endsWith(".min.js") &&
+    !fileName.endsWith(".bundle.js")
+  );
+}
+
 function getScriptKind(filePath: string): ts.ScriptKind {
   switch (path.extname(filePath)) {
     case ".tsx":
@@ -43,22 +73,22 @@ function getScriptKind(filePath: string): ts.ScriptKind {
 }
 
 async function collectFiles(dir: string, files: string[]): Promise<boolean> {
-  const entries = await readdir(dir, { withFileTypes: true });
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
 
   for (const entry of entries) {
-    if (files.length >= MAX_FILES) return true;
-
     const fullPath = path.join(dir, entry.name);
 
     if (entry.isDirectory()) {
       if (IGNORED_DIRS.has(entry.name)) continue;
       const hitLimit = await collectFiles(fullPath, files);
       if (hitLimit) return true;
-    } else if (
-      entry.isFile() &&
-      SUPPORTED_EXTS.has(path.extname(entry.name)) &&
-      !entry.name.endsWith(".d.ts")
-    ) {
+    } else if (entry.isFile() && isSupportedSourceFile(entry.name)) {
+      if (files.length >= MAX_FILES) return true;
       files.push(fullPath);
     }
   }
@@ -83,7 +113,7 @@ export function groupFindingsByRule(findings: PerfFinding[]): GroupedFinding[] {
         rule: finding.rule,
         severity: finding.severity,
         count: 1,
-        message: finding.message,
+        message: RULE_SUMMARIES[finding.rule] ?? finding.message,
         suggestion: finding.suggestion,
         locations: [location],
       });
@@ -104,21 +134,29 @@ export async function scanPath(targetPath: string): Promise<ScanResult> {
   let baseDir = resolved;
 
   if (info.isFile()) {
-    if (
-      SUPPORTED_EXTS.has(path.extname(resolved)) &&
-      !resolved.endsWith(".d.ts")
-    ) {
-      files.push(resolved);
+    if (!isSupportedSourceFile(resolved)) {
+      throw new Error(
+        `Unsupported file type: ${path.extname(resolved) || "(none)"}. Expected .ts, .tsx, .js, or .jsx.`,
+      );
     }
+    files.push(resolved);
     baseDir = path.dirname(resolved);
   } else if (info.isDirectory()) {
     truncated = await collectFiles(resolved, files);
   }
 
   const findings: PerfFinding[] = [];
+  let skippedFiles = 0;
 
   for (const filePath of files) {
-    const code = await readFile(filePath, "utf8");
+    let code: string;
+    try {
+      code = await readFile(filePath, "utf8");
+    } catch {
+      skippedFiles += 1;
+      continue;
+    }
+
     const sourceFile = ts.createSourceFile(
       filePath,
       code,
@@ -143,7 +181,8 @@ export async function scanPath(targetPath: string): Promise<ScanResult> {
 
   return {
     targetPath: resolved.replaceAll("\\", "/"),
-    scannedFiles: files.length,
+    scannedFiles: files.length - skippedFiles,
+    skippedFiles,
     truncated,
     summary,
     findings,

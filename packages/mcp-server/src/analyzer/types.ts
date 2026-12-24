@@ -22,6 +22,7 @@ export interface GroupedFinding {
 export interface ScanResult {
   targetPath: string;
   scannedFiles: number;
+  skippedFiles: number;
   truncated: boolean;
   summary: {
     total: number;

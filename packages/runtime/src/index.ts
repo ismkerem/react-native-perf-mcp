@@ -1,4 +1,13 @@
 export {
+  DEFAULT_COLLECTOR_PORT,
+  type JsStallEvent,
+  type RenderEvent,
+  type RenderPhase,
+  type TelemetryBatch,
+  type TelemetryEvent,
+} from "./types.js";
+
+export {
   TelemetryClient,
   getPerfClient,
   initPerfCollector,
