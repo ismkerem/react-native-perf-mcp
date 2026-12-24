@@ -5,6 +5,7 @@ import {
   getAndroidPerfSnapshot,
   listAndroidDevices,
   measureAndroidColdStart,
+  runAndroidLeakCycle,
   setupAdbReverse,
   stressScrollAndroid,
   swipeAndroid,
@@ -18,6 +19,7 @@ import { analyzeBundleFile } from "./bundle/analyzer.js";
 import { scanSecretsInPath } from "./security/secrets.js";
 import { TelemetryStore } from "./telemetry/store.js";
 import { distillCpuProfileFile } from "./trace/cpuProfile.js";
+import { captureHermesCpuProfile } from "./trace/hermesCdp.js";
 
 export function createServer(store: TelemetryStore) {
   const server = new McpServer({
@@ -760,6 +762,116 @@ export function createServer(store: TelemetryStore) {
         );
         return {
           content: [{ type: "text", text: JSON.stringify(summary, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "android_leak_cycle",
+    {
+      description:
+        "Run an automated Android open/back screen leak test (tap -> back -> optional am send-trim-memory -> meminfo) across N cycles and return an analyzeMemoryTrend verdict.",
+      inputSchema: z.object({
+        packageName: z
+          .string()
+          .min(1)
+          .describe("Android applicationId, e.g. com.example.app"),
+        openX: z.number().int().min(0).max(20000),
+        openY: z.number().int().min(0).max(20000),
+        cycles: z
+          .number()
+          .int()
+          .min(3)
+          .max(20)
+          .optional()
+          .describe("Number of open/back cycles (default: 5)"),
+        settleMs: z
+          .number()
+          .int()
+          .min(100)
+          .max(10000)
+          .optional()
+          .describe("Delay after opening/closing in ms (default: 800)"),
+        triggerTrimMemory: z
+          .boolean()
+          .optional()
+          .describe("Attempt am send-trim-memory RUNNING_LOW before sampling (default: true)"),
+        serial: z.string().optional(),
+      }),
+    },
+    async (args) => {
+      try {
+        const result = await runAndroidLeakCycle(args);
+        return {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "capture_hermes_cpu_profile",
+    {
+      description:
+        "Connect directly to Hermes/Metro CDP (default http://127.0.0.1:8081/json/list), record a live CPU profile for durationMs, and distill it into top self-time functions.",
+      inputSchema: z.object({
+        metroHost: z
+          .string()
+          .optional()
+          .describe("Loopback host (default: 127.0.0.1)"),
+        metroPort: z
+          .number()
+          .int()
+          .min(1)
+          .max(65535)
+          .optional()
+          .describe("Metro port (default: 8081)"),
+        wsUrl: z
+          .string()
+          .optional()
+          .describe("Optional explicit CDP WebSocket URL"),
+        durationMs: z
+          .number()
+          .int()
+          .min(500)
+          .max(30000)
+          .optional()
+          .describe("Profiling duration in ms (default: 5000)"),
+        topN: z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe("Number of hottest functions to return (default: 10)"),
+        includeInternal: z
+          .boolean()
+          .optional()
+          .describe("Include (idle), (root), and GC frames (default: false)"),
+        savePath: z
+          .string()
+          .optional()
+          .describe("Optional absolute path to save the raw .cpuprofile JSON"),
+      }),
+    },
+    async (args) => {
+      try {
+        const result = await captureHermesCpuProfile(args);
+        return {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

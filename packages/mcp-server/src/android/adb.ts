@@ -1,6 +1,10 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
+  analyzeMemoryTrend,
+  type MemorySample,
+} from "../analysis/memoryLeak.js";
+import {
   parseAdbDevices,
   parseColdStart,
   parseCpuUsage,
@@ -337,6 +341,89 @@ export async function stressScrollAndroid(options: StressScrollOptions) {
     memoryBefore,
     memoryAfter,
     memoryDeltaPssMb,
+  };
+}
+
+export interface LeakCycleOptions {
+  packageName: string;
+  openX: number;
+  openY: number;
+  cycles?: number;
+  settleMs?: number;
+  triggerTrimMemory?: boolean;
+  serial?: string;
+}
+
+export async function runAndroidLeakCycle(options: LeakCycleOptions) {
+  const { packageName, serial } = options;
+  const openX = assertCoord(options.openX, "openX");
+  const openY = assertCoord(options.openY, "openY");
+  const cycles = options.cycles ?? 5;
+  const settleMs = options.settleMs ?? 800;
+  const triggerTrimMemory = options.triggerTrimMemory ?? true;
+
+  assertValidPackageName(packageName);
+  if (!Number.isInteger(cycles) || cycles < 3 || cycles > 20) {
+    throw new Error(`Invalid cycles count: ${cycles}. Expected 3..20.`);
+  }
+  if (!Number.isInteger(settleMs) || settleMs < 100 || settleMs > 10000) {
+    throw new Error(`Invalid settleMs: ${settleMs}. Expected 100..10000.`);
+  }
+
+  const deviceSerial = await resolveDeviceSerial(serial);
+  const samples: MemorySample[] = [];
+  let trimWarnings = 0;
+
+  for (let i = 1; i <= cycles; i++) {
+    await runAdb(
+      ["shell", "input", "tap", String(openX), String(openY)],
+      deviceSerial,
+    );
+    await delay(settleMs);
+    await runAdb(["shell", "input", "keyevent", "4"], deviceSerial);
+    await delay(settleMs);
+
+    if (triggerTrimMemory) {
+      try {
+        await runAdb(
+          ["shell", "am", "send-trim-memory", packageName, "RUNNING_LOW"],
+          deviceSerial,
+        );
+        await delay(250);
+      } catch {
+        trimWarnings += 1;
+      }
+    }
+
+    const memOut = await runAdb(
+      ["shell", "dumpsys", "meminfo", packageName],
+      deviceSerial,
+    );
+    const mem = parseMemInfo(memOut);
+    if (mem.totalPssMb === null) {
+      throw new Error(
+        `Could not read TOTAL PSS for "${packageName}" on cycle ${i}. Ensure the app is still running.`,
+      );
+    }
+
+    samples.push({
+      label: `cycle-${i}`,
+      totalPssMb: mem.totalPssMb,
+      javaHeapMb: mem.javaHeapMb,
+      nativeHeapMb: mem.nativeHeapMb,
+      graphicsMb: mem.graphicsMb,
+    });
+  }
+
+  const report = analyzeMemoryTrend(samples);
+
+  return {
+    serial: deviceSerial,
+    packageName,
+    cycles,
+    trimWarnings,
+    samples,
+    report,
   };
 }
 

@@ -6,6 +6,7 @@ import test from "node:test";
 import ts from "typescript";
 import {
   assertValidSerial,
+  runAndroidLeakCycle,
   setupAdbReverse,
   stressScrollAndroid,
   swipeAndroid,
@@ -28,6 +29,10 @@ import { scanTextForSecrets } from "../dist/security/secrets.js";
 import { resolveCollectorPort } from "../dist/telemetry/httpCollector.js";
 import { TelemetryStore } from "../dist/telemetry/store.js";
 import { distillCpuProfileData } from "../dist/trace/cpuProfile.js";
+import {
+  assertValidMetroEndpoint,
+  selectHermesTarget,
+} from "../dist/trace/hermesCdp.js";
 
 function scanSnippet(code, fileName = "Test.tsx") {
   const sf = ts.createSourceFile(
@@ -561,4 +566,28 @@ test("parseGitDiffFileList filters to unique scannable JS/TS files", () => {
     "src/Screen.tsx",
     "src/utils/format.ts",
   ]);
+});
+
+test("runAndroidLeakCycle validates cycles and settleMs bounds", async () => {
+  await assert.rejects(() =>
+    runAndroidLeakCycle({ packageName: "com.example.app", openX: 100, openY: 200, cycles: 2 }),
+  );
+  await assert.rejects(() =>
+    runAndroidLeakCycle({ packageName: "com.example.app", openX: -1, openY: 200, cycles: 4 }),
+  );
+  await assert.rejects(() =>
+    runAndroidLeakCycle({ packageName: "com.example.app", openX: 100, openY: 200, settleMs: 50 }),
+  );
+});
+
+test("hermesCdp enforces loopback hosts and prefers Hermes debug targets", () => {
+  assert.doesNotThrow(() => assertValidMetroEndpoint("127.0.0.1", 8081));
+  assert.throws(() => assertValidMetroEndpoint("example.com", 8081));
+  assert.throws(() => assertValidMetroEndpoint("127.0.0.1", 70000));
+
+  const picked = selectHermesTarget([
+    { title: "Other", webSocketDebuggerUrl: "ws://127.0.0.1:8081/other" },
+    { title: "Hermes React Native", webSocketDebuggerUrl: "ws://127.0.0.1:8081/hermes" },
+  ]);
+  assert.equal(picked?.webSocketDebuggerUrl, "ws://127.0.0.1:8081/hermes");
 });

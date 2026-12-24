@@ -173,7 +173,7 @@ initPerfCollector({
 
 ---
 
-## MCP Tool Reference (21 Tools)
+## MCP Tool Reference (23 Tools)
 
 | Tool | Inputs (defaults) | Description |
 | --- | --- | --- |
@@ -194,10 +194,12 @@ initPerfCollector({
 | `android_get_perf_snapshot` | `packageName`, `serial?`, `resetGfx?` (`false`) | Run `adb shell dumpsys gfxinfo` + `meminfo` in parallel via `execFile` |
 | `android_measure_cold_start` | `packageName`, `activityName?` (`.MainActivity`), `serial?` | Force-stop app and measure `TotalTime` / `WaitTime` via `adb shell am start -W` |
 | `distill_cpu_profile` | `filePath`, `topN?` (`10`), `includeInternal?` (`false`) | Distill a Hermes/Chrome `.cpuprofile` JSON file into top self-time functions |
+| `capture_hermes_cpu_profile` | `metroHost?` (`127.0.0.1`), `metroPort?` (`8081`), `wsUrl?`, `durationMs?` (`5000`), `topN?` (`10`), `savePath?` | Record a live CPU profile directly from Hermes CDP and distill it automatically |
 | `analyze_bundle_size` | `filePath`, `topN?` (`10`) | Analyze a Metro `.map` source map or JS bundle file and list top heaviest packages |
 | `scan_secrets_exposure` | `targetPath`, `maxFindings?` (`50`) | Scan client source/config files for exposed API keys/tokens (values are masked) |
 | `correlate_js_and_android` | `packageName`, `interactionName?`, `serial?` | Classify bottlenecks as `healthy`, `js-bound`, `ui-or-gpu-bound`, or `mixed` |
 | `check_memory_leak` | `samples` (`>= 3`) | Analyze memory trend across open/close cycles (`LIKELY_LEAK` / `MONITOR` / `STABLE`) |
+| `android_leak_cycle` | `packageName`, `openX`, `openY`, `cycles?` (`5`), `settleMs?` (`800`), `triggerTrimMemory?` (`true`), `serial?` | Automate open/back cycles with `am send-trim-memory`, sample `meminfo`, and return a leak verdict |
 
 ### Default Performance Budget (`compare_perf_snapshots`)
 
