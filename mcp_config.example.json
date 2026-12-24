@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "rn-perf-mcp": {
+      "command": "node",
+      "args": [
+        "/ABSOLUTE/PATH/TO/react-native-perf-mcp/packages/mcp-server/dist/stdio.js"
+      ]
+    }
+  }
+}

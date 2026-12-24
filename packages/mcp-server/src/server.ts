@@ -7,6 +7,7 @@ import {
 } from "./android/adb.js";
 import { groupFindingsByRule, scanPath } from "./analyzer/scanner.js";
 import { TelemetryStore } from "./telemetry/store.js";
+import { distillCpuProfileFile } from "./trace/cpuProfile.js";
 
 export function createServer(store: TelemetryStore) {
   const server = new McpServer({
@@ -272,6 +273,48 @@ export function createServer(store: TelemetryStore) {
         );
         return {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "distill_cpu_profile",
+    {
+      description:
+        "Distill a large Hermes/Chrome .cpuprofile JSON file into a compact summary of the top self-time hot functions for low-token LLM analysis.",
+      inputSchema: z.object({
+        filePath: z
+          .string()
+          .describe("Absolute path to a .cpuprofile JSON file"),
+        topN: z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe("Number of hottest functions to return (default: 10)"),
+        includeInternal: z
+          .boolean()
+          .optional()
+          .describe("Include (idle), (root), and GC frames (default: false)"),
+      }),
+    },
+    async ({ filePath, topN, includeInternal }) => {
+      try {
+        const summary = await distillCpuProfileFile(
+          filePath,
+          topN ?? 10,
+          includeInternal ?? false,
+        );
+        return {
+          content: [{ type: "text", text: JSON.stringify(summary, null, 2) }],
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
