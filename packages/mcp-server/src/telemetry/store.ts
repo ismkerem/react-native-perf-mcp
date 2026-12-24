@@ -9,13 +9,10 @@ import path from "node:path";
 import type {
   JsStallEvent,
   PerfBudget,
+  PerfMarkEvent,
   RenderEvent,
   TelemetryBatch,
 } from "@react-native-perf-mcp/shared";
-
-export interface TelemetryStoreOptions {
-  persistPath?: string;
-}
 
 const MAX_EVENTS = 5000;
 const MAX_SNAPSHOTS = 100;
@@ -27,6 +24,10 @@ const DEFAULT_PERF_BUDGET = {
   maxDurationRegressionPercent: 10,
 } as const;
 
+export interface TelemetryStoreOptions {
+  persistPath?: string;
+}
+
 export interface ComponentStats {
   componentName: string;
   renderCount: number;
@@ -37,7 +38,18 @@ export interface ComponentStats {
   avgDurationMs: number;
   avgUpdateDurationMs: number | null;
   maxDurationMs: number;
+  brokenMemoCount: number;
+  memoWasteMs: number;
+  memoBustedProps: { prop: string; count: number }[];
   topChangedProps: { prop: string; count: number }[];
+}
+
+export interface PerfMarkStats {
+  name: string;
+  count: number;
+  avgDurationMs: number;
+  p95DurationMs: number;
+  maxDurationMs: number;
 }
 
 export interface TelemetrySummary {
@@ -46,9 +58,13 @@ export interface TelemetrySummary {
   interactions: string[];
   totalRenderEvents: number;
   totalStallEvents: number;
+  totalMarkEvents: number;
   maxStallMs: number;
   totalStallMs: number;
+  totalBrokenMemoCount: number;
+  totalMemoWasteMs: number;
   components: ComponentStats[];
+  marks: PerfMarkStats[];
 }
 
 export interface PerfSnapshot {
@@ -92,6 +108,145 @@ function percentChange(before: number, after: number): number | null {
   return round2(((after - before) / before) * 100);
 }
 
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return round2(sorted[mid] ?? 0);
+  }
+  return round2(((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2);
+}
+
+function percentile95(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const index = Math.min(
+    sorted.length - 1,
+    Math.ceil(sorted.length * 0.95) - 1,
+  );
+  return round2(sorted[index] ?? 0);
+}
+
+function aggregateSummariesMedian(summaries: TelemetrySummary[]): TelemetrySummary {
+  const interactionsSet = new Set<string>();
+  const allComponents = new Set<string>();
+  const allMarks = new Set<string>();
+  let commonInteraction = summaries[0]?.interactionName;
+  for (const s of summaries) {
+    if (s.interactionName !== commonInteraction) {
+      commonInteraction = undefined;
+    }
+    for (const i of s.interactions) interactionsSet.add(i);
+    for (const c of s.components) allComponents.add(c.componentName);
+    for (const m of s.marks ?? []) allMarks.add(m.name);
+  }
+
+  const components: ComponentStats[] = [...allComponents].map((name) => {
+    const entries = summaries.map((s) =>
+      s.components.find((c) => c.componentName === name),
+    );
+    const updateAvgs = entries
+      .map((e) => e?.avgUpdateDurationMs)
+      .filter((v): v is number => v !== null && v !== undefined);
+    const bustedCounts = new Map<string, number>();
+    const changedCounts = new Map<string, number>();
+    for (const e of entries) {
+      for (const p of e?.memoBustedProps ?? []) {
+        bustedCounts.set(p.prop, (bustedCounts.get(p.prop) ?? 0) + p.count);
+      }
+      for (const p of e?.topChangedProps ?? []) {
+        changedCounts.set(p.prop, (changedCounts.get(p.prop) ?? 0) + p.count);
+      }
+    }
+
+    return {
+      componentName: name,
+      renderCount: median(entries.map((e) => e?.renderCount ?? 0)),
+      mountCount: median(entries.map((e) => e?.mountCount ?? 0)),
+      updateCount: median(entries.map((e) => e?.updateCount ?? 0)),
+      nestedUpdateCount: median(entries.map((e) => e?.nestedUpdateCount ?? 0)),
+      totalDurationMs: median(entries.map((e) => e?.totalDurationMs ?? 0)),
+      avgDurationMs: median(entries.map((e) => e?.avgDurationMs ?? 0)),
+      avgUpdateDurationMs: updateAvgs.length > 0 ? median(updateAvgs) : null,
+      maxDurationMs: median(entries.map((e) => e?.maxDurationMs ?? 0)),
+      brokenMemoCount: median(entries.map((e) => e?.brokenMemoCount ?? 0)),
+      memoWasteMs: median(entries.map((e) => e?.memoWasteMs ?? 0)),
+      memoBustedProps: [...bustedCounts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([prop, count]) => ({ prop, count })),
+      topChangedProps: [...changedCounts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([prop, count]) => ({ prop, count })),
+    };
+  });
+
+  components.sort((a, b) => b.totalDurationMs - a.totalDurationMs);
+
+  const marks: PerfMarkStats[] = [...allMarks].map((name) => {
+    const entries = summaries.map((s) => (s.marks ?? []).find((m) => m.name === name));
+    return {
+      name,
+      count: median(entries.map((e) => e?.count ?? 0)),
+      avgDurationMs: median(entries.map((e) => e?.avgDurationMs ?? 0)),
+      p95DurationMs: median(entries.map((e) => e?.p95DurationMs ?? 0)),
+      maxDurationMs: median(entries.map((e) => e?.maxDurationMs ?? 0)),
+    };
+  });
+
+  return {
+    capturedAt: Date.now(),
+    ...(commonInteraction ? { interactionName: commonInteraction } : {}),
+    interactions: [...interactionsSet],
+    totalRenderEvents: median(summaries.map((s) => s.totalRenderEvents)),
+    totalStallEvents: median(summaries.map((s) => s.totalStallEvents)),
+    totalMarkEvents: median(summaries.map((s) => s.totalMarkEvents ?? 0)),
+    maxStallMs: median(summaries.map((s) => s.maxStallMs)),
+    totalStallMs: median(summaries.map((s) => s.totalStallMs)),
+    totalBrokenMemoCount: median(
+      summaries.map((s) => s.totalBrokenMemoCount ?? 0),
+    ),
+    totalMemoWasteMs: median(summaries.map((s) => s.totalMemoWasteMs ?? 0)),
+    components,
+    marks,
+  };
+}
+
+function buildComponentDiffs(
+  before: TelemetrySummary,
+  after: TelemetrySummary,
+): ComponentDiff[] {
+  const beforeMap = new Map(before.components.map((c) => [c.componentName, c]));
+  const afterMap = new Map(after.components.map((c) => [c.componentName, c]));
+  const allNames = new Set([...beforeMap.keys(), ...afterMap.keys()]);
+
+  const diffs: ComponentDiff[] = [...allNames].map((componentName) => {
+    const b = beforeMap.get(componentName);
+    const a = afterMap.get(componentName);
+    const beforeRenders = b?.renderCount ?? 0;
+    const afterRenders = a?.renderCount ?? 0;
+    const beforeTotalMs = b?.totalDurationMs ?? 0;
+    const afterTotalMs = a?.totalDurationMs ?? 0;
+
+    return {
+      componentName,
+      beforeRenders,
+      afterRenders,
+      renderDelta: round2(afterRenders - beforeRenders),
+      renderChangePercent: percentChange(beforeRenders, afterRenders),
+      beforeTotalMs,
+      afterTotalMs,
+      totalMsDelta: round2(afterTotalMs - beforeTotalMs),
+      totalMsChangePercent: percentChange(beforeTotalMs, afterTotalMs),
+    };
+  });
+
+  diffs.sort((a, b) => Math.abs(b.totalMsDelta) - Math.abs(a.totalMsDelta));
+  return diffs;
+}
+
 function evaluatePerfBudget(
   before: TelemetrySummary,
   after: TelemetrySummary,
@@ -115,7 +270,11 @@ function evaluatePerfBudget(
   const checks: BudgetCheck[] = [];
   const recommendations = new Set<string>();
 
-  if (after.totalRenderEvents === 0 && after.totalStallEvents === 0) {
+  if (
+    after.totalRenderEvents === 0 &&
+    after.totalStallEvents === 0 &&
+    (after.totalMarkEvents ?? 0) === 0
+  ) {
     const message =
       "After snapshot contains no telemetry events; reproduce the target interaction before verifying.";
     checks.push({
@@ -273,6 +432,24 @@ function evaluatePerfBudget(
     }
   }
 
+  const brokenMemo = after.components
+    .filter((c) => (c.brokenMemoCount ?? 0) > 0)
+    .sort((a, b) => (b.brokenMemoCount ?? 0) - (a.brokenMemoCount ?? 0))[0];
+  if (brokenMemo) {
+    recommendations.add(
+      `${brokenMemo.componentName} is marked memoized but had ${brokenMemo.brokenMemoCount} update(s) with unchanged props (${brokenMemo.memoWasteMs}ms wasted). Check context reads, internal state updates, or remove ineffective memoization.`,
+    );
+  }
+
+  const bustedMemo = after.components
+    .filter((c) => (c.memoBustedProps?.length ?? 0) > 0)
+    .sort((a, b) => b.renderCount - a.renderCount)[0];
+  if (bustedMemo) {
+    recommendations.add(
+      `${bustedMemo.componentName} memoization was invalidated by prop changes: ${bustedMemo.memoBustedProps.map((p) => `${p.prop}(${p.count})`).join(", ")}.`,
+    );
+  }
+
   const nestedCount = after.components.reduce(
     (sum, c) => sum + c.nestedUpdateCount,
     0,
@@ -295,6 +472,7 @@ function evaluatePerfBudget(
 export class TelemetryStore {
   private renderEvents: RenderEvent[] = [];
   private stallEvents: JsStallEvent[] = [];
+  private markEvents: PerfMarkEvent[] = [];
   private snapshots = new Map<string, PerfSnapshot>();
   private readonly persistPath?: string;
 
@@ -353,8 +531,10 @@ export class TelemetryStore {
     for (const event of batch.events) {
       if (event.type === "render") {
         this.renderEvents.push(event);
-      } else {
+      } else if (event.type === "js_stall") {
         this.stallEvents.push(event);
+      } else {
+        this.markEvents.push(event);
       }
     }
 
@@ -364,6 +544,9 @@ export class TelemetryStore {
     if (this.stallEvents.length > MAX_EVENTS) {
       this.stallEvents = this.stallEvents.slice(-MAX_EVENTS);
     }
+    if (this.markEvents.length > MAX_EVENTS) {
+      this.markEvents = this.markEvents.slice(-MAX_EVENTS);
+    }
 
     return { accepted: batch.events.length };
   }
@@ -372,6 +555,7 @@ export class TelemetryStore {
     if (!interactionName) {
       this.renderEvents = [];
       this.stallEvents = [];
+      this.markEvents = [];
       return;
     }
     this.renderEvents = this.renderEvents.filter(
@@ -380,12 +564,21 @@ export class TelemetryStore {
     this.stallEvents = this.stallEvents.filter(
       (ev) => ev.interactionName !== interactionName,
     );
+    this.markEvents = this.markEvents.filter(
+      (ev) => ev.interactionName !== interactionName,
+    );
   }
 
-  getLiveCounts(): { renders: number; stalls: number; snapshots: number } {
+  getLiveCounts(): {
+    renders: number;
+    stalls: number;
+    marks: number;
+    snapshots: number;
+  } {
     return {
       renders: this.renderEvents.length,
       stalls: this.stallEvents.length,
+      marks: this.markEvents.length,
       snapshots: this.snapshots.size,
     };
   }
@@ -398,6 +591,9 @@ export class TelemetryStore {
     for (const ev of this.stallEvents) {
       if (ev.interactionName) interactionsSet.add(ev.interactionName);
     }
+    for (const ev of this.markEvents) {
+      if (ev.interactionName) interactionsSet.add(ev.interactionName);
+    }
 
     const filteredRenders = interactionName
       ? this.renderEvents.filter((ev) => ev.interactionName === interactionName)
@@ -405,6 +601,9 @@ export class TelemetryStore {
     const filteredStalls = interactionName
       ? this.stallEvents.filter((ev) => ev.interactionName === interactionName)
       : this.stallEvents;
+    const filteredMarks = interactionName
+      ? this.markEvents.filter((ev) => ev.interactionName === interactionName)
+      : this.markEvents;
 
     const byComponent = new Map<
       string,
@@ -417,6 +616,9 @@ export class TelemetryStore {
         updateDurationMs: number;
         updateEvents: number;
         maxDurationMs: number;
+        brokenMemoCount: number;
+        memoWasteMs: number;
+        memoBustedCounts: Map<string, number>;
         propCounts: Map<string, number>;
       }
     >();
@@ -433,6 +635,9 @@ export class TelemetryStore {
           updateDurationMs: 0,
           updateEvents: 0,
           maxDurationMs: 0,
+          brokenMemoCount: 0,
+          memoWasteMs: 0,
+          memoBustedCounts: new Map(),
           propCounts: new Map(),
         };
         byComponent.set(ev.componentName, entry);
@@ -451,6 +656,20 @@ export class TelemetryStore {
         entry.updateEvents += 1;
       }
 
+      if (ev.memoized && ev.phase !== "mount") {
+        if (ev.changedProps && ev.changedProps.length === 0) {
+          entry.brokenMemoCount += 1;
+          entry.memoWasteMs += ev.actualDurationMs;
+        } else if (ev.changedProps && ev.changedProps.length > 0) {
+          for (const prop of ev.changedProps) {
+            entry.memoBustedCounts.set(
+              prop,
+              (entry.memoBustedCounts.get(prop) ?? 0) + 1,
+            );
+          }
+        }
+      }
+
       entry.totalDurationMs += ev.actualDurationMs;
       if (ev.actualDurationMs > entry.maxDurationMs) {
         entry.maxDurationMs = ev.actualDurationMs;
@@ -462,8 +681,18 @@ export class TelemetryStore {
     }
 
     const components: ComponentStats[] = [];
+    let totalBrokenMemoCount = 0;
+    let totalMemoWasteMs = 0;
     for (const [componentName, entry] of byComponent.entries()) {
+      totalBrokenMemoCount += entry.brokenMemoCount;
+      totalMemoWasteMs += entry.memoWasteMs;
+
       const topChangedProps = [...entry.propCounts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([prop, count]) => ({ prop, count }));
+
+      const memoBustedProps = [...entry.memoBustedCounts.entries()]
         .sort((a, b) => b[1] - a[1])
         .slice(0, 5)
         .map(([prop, count]) => ({ prop, count }));
@@ -481,11 +710,34 @@ export class TelemetryStore {
             ? round2(entry.updateDurationMs / entry.updateEvents)
             : null,
         maxDurationMs: round2(entry.maxDurationMs),
+        brokenMemoCount: entry.brokenMemoCount,
+        memoWasteMs: round2(entry.memoWasteMs),
+        memoBustedProps,
         topChangedProps,
       });
     }
 
     components.sort((a, b) => b.totalDurationMs - a.totalDurationMs);
+
+    const marksByName = new Map<string, number[]>();
+    for (const mark of filteredMarks) {
+      const list = marksByName.get(mark.name) ?? [];
+      list.push(mark.durationMs);
+      marksByName.set(mark.name, list);
+    }
+
+    const marks: PerfMarkStats[] = [...marksByName.entries()]
+      .map(([name, durations]) => {
+        const sum = durations.reduce((acc, v) => acc + v, 0);
+        return {
+          name,
+          count: durations.length,
+          avgDurationMs: round2(sum / durations.length),
+          p95DurationMs: percentile95(durations),
+          maxDurationMs: round2(Math.max(...durations)),
+        };
+      })
+      .sort((a, b) => b.avgDurationMs - a.avgDurationMs);
 
     let totalStallMs = 0;
     let maxStallMs = 0;
@@ -500,9 +752,13 @@ export class TelemetryStore {
       interactions: [...interactionsSet],
       totalRenderEvents: filteredRenders.length,
       totalStallEvents: filteredStalls.length,
+      totalMarkEvents: filteredMarks.length,
       maxStallMs: round2(maxStallMs),
       totalStallMs: round2(totalStallMs),
+      totalBrokenMemoCount,
+      totalMemoWasteMs: round2(totalMemoWasteMs),
       components,
+      marks,
     };
   }
 
@@ -550,6 +806,7 @@ export class TelemetryStore {
       interactionName: s.summary.interactionName,
       totalRenderEvents: s.summary.totalRenderEvents,
       totalStallEvents: s.summary.totalStallEvents,
+      totalMarkEvents: s.summary.totalMarkEvents ?? 0,
       maxStallMs: s.summary.maxStallMs,
     }));
   }
@@ -559,71 +816,65 @@ export class TelemetryStore {
     afterName: string,
     budget?: PerfBudget,
   ) {
-    const before = this.snapshots.get(beforeName);
-    const after = this.snapshots.get(afterName);
+    return this.compareSnapshotGroups([beforeName], [afterName], budget);
+  }
 
-    if (!before || !after) {
-      const missing = [!before ? beforeName : null, !after ? afterName : null]
-        .filter(Boolean)
-        .join(", ");
+  compareSnapshotGroups(
+    beforeNames: string[],
+    afterNames: string[],
+    budget?: PerfBudget,
+  ) {
+    if (beforeNames.length === 0 || afterNames.length === 0) {
       throw new Error(
-        `Snapshot not found: ${missing}. Available: ${this.listSnapshotNames().join(", ") || "none"}`,
+        "Both beforeNames and afterNames must contain at least one snapshot name.",
       );
     }
+
+    const resolveGroup = (names: string[]) => {
+      const missing: string[] = [];
+      const found: PerfSnapshot[] = [];
+      for (const name of names) {
+        const snap = this.snapshots.get(name);
+        if (snap) found.push(snap);
+        else missing.push(name);
+      }
+      if (missing.length > 0) {
+        throw new Error(
+          `Snapshot not found: ${missing.join(", ")}. Available: ${this.listSnapshotNames().join(", ") || "none"}`,
+        );
+      }
+      return found;
+    };
+
+    const beforeGroup = resolveGroup(beforeNames);
+    const afterGroup = resolveGroup(afterNames);
+
+    const beforeSummary =
+      beforeGroup.length === 1
+        ? beforeGroup[0]!.summary
+        : aggregateSummariesMedian(beforeGroup.map((s) => s.summary));
+    const afterSummary =
+      afterGroup.length === 1
+        ? afterGroup[0]!.summary
+        : aggregateSummariesMedian(afterGroup.map((s) => s.summary));
 
     const warnings: string[] = [];
-    if (before.summary.interactionName !== after.summary.interactionName) {
+    if (beforeSummary.interactionName !== afterSummary.interactionName) {
       warnings.push(
-        `Interaction mismatch: "${before.summary.interactionName ?? "all"}" vs "${after.summary.interactionName ?? "all"}".`,
+        `Interaction mismatch: "${beforeSummary.interactionName ?? "all"}" vs "${afterSummary.interactionName ?? "all"}".`,
       );
     }
 
-    const beforeMap = new Map(
-      before.summary.components.map((c) => [c.componentName, c]),
-    );
-    const afterMap = new Map(
-      after.summary.components.map((c) => [c.componentName, c]),
-    );
-
-    const allNames = new Set([...beforeMap.keys(), ...afterMap.keys()]);
-
-    const componentDiffs: ComponentDiff[] = [...allNames].map(
-      (componentName) => {
-        const b = beforeMap.get(componentName);
-        const a = afterMap.get(componentName);
-
-        const beforeRenders = b?.renderCount ?? 0;
-        const afterRenders = a?.renderCount ?? 0;
-        const beforeTotalMs = b?.totalDurationMs ?? 0;
-        const afterTotalMs = a?.totalDurationMs ?? 0;
-
-        return {
-          componentName,
-          beforeRenders,
-          afterRenders,
-          renderDelta: afterRenders - beforeRenders,
-          renderChangePercent: percentChange(beforeRenders, afterRenders),
-          beforeTotalMs,
-          afterTotalMs,
-          totalMsDelta: round2(afterTotalMs - beforeTotalMs),
-          totalMsChangePercent: percentChange(beforeTotalMs, afterTotalMs),
-        };
-      },
-    );
-
-    componentDiffs.sort(
-      (a, b) => Math.abs(b.totalMsDelta) - Math.abs(a.totalMsDelta),
-    );
-
+    const componentDiffs = buildComponentDiffs(beforeSummary, afterSummary);
     const beforeTotalRenderMs = round2(
-      before.summary.components.reduce((sum, c) => sum + c.totalDurationMs, 0),
+      beforeSummary.components.reduce((sum, c) => sum + c.totalDurationMs, 0),
     );
     const afterTotalRenderMs = round2(
-      after.summary.components.reduce((sum, c) => sum + c.totalDurationMs, 0),
+      afterSummary.components.reduce((sum, c) => sum + c.totalDurationMs, 0),
     );
     const renderChangePercent = percentChange(
-      before.summary.totalRenderEvents,
-      after.summary.totalRenderEvents,
+      beforeSummary.totalRenderEvents,
+      afterSummary.totalRenderEvents,
     );
     const durationChangePercent = percentChange(
       beforeTotalRenderMs,
@@ -631,37 +882,70 @@ export class TelemetryStore {
     );
 
     const budgetResult = evaluatePerfBudget(
-      before.summary,
-      after.summary,
+      beforeSummary,
+      afterSummary,
       componentDiffs,
       renderChangePercent,
       durationChangePercent,
       budget,
     );
 
+    const groupRenderMs = (group: PerfSnapshot[]) =>
+      group.map((s) =>
+        round2(
+          s.summary.components.reduce((sum, c) => sum + c.totalDurationMs, 0),
+        ),
+      );
+    const beforeMsRuns = groupRenderMs(beforeGroup);
+    const afterMsRuns = groupRenderMs(afterGroup);
+
+    const isSingle = beforeGroup.length === 1 && afterGroup.length === 1;
+
     return {
-      beforeName,
-      afterName,
-      beforeInteraction: before.summary.interactionName,
-      afterInteraction: after.summary.interactionName,
+      ...(isSingle
+        ? { beforeName: beforeNames[0], afterName: afterNames[0] }
+        : {
+            beforeNames,
+            afterNames,
+            aggregation: "median" as const,
+            runs: {
+              before: beforeGroup.length,
+              after: afterGroup.length,
+            },
+            variance: {
+              beforeRenderMsRange: [
+                Math.min(...beforeMsRuns),
+                Math.max(...beforeMsRuns),
+              ],
+              afterRenderMsRange: [
+                Math.min(...afterMsRuns),
+                Math.max(...afterMsRuns),
+              ],
+            },
+          }),
+      beforeInteraction: beforeSummary.interactionName,
+      afterInteraction: afterSummary.interactionName,
       ...(warnings.length > 0 ? { warnings } : {}),
       budgetResult,
       overall: {
-        beforeTotalRenders: before.summary.totalRenderEvents,
-        afterTotalRenders: after.summary.totalRenderEvents,
+        beforeTotalRenders: beforeSummary.totalRenderEvents,
+        afterTotalRenders: afterSummary.totalRenderEvents,
         renderChangePercent,
         beforeTotalRenderMs,
         afterTotalRenderMs,
         durationChangePercent,
-        beforeStalls: before.summary.totalStallEvents,
-        afterStalls: after.summary.totalStallEvents,
-        stallCountDelta:
-          after.summary.totalStallEvents - before.summary.totalStallEvents,
-        beforeTotalStallMs: before.summary.totalStallMs,
-        afterTotalStallMs: after.summary.totalStallMs,
-        totalStallMsDelta: round2(
-          after.summary.totalStallMs - before.summary.totalStallMs,
+        beforeStalls: beforeSummary.totalStallEvents,
+        afterStalls: afterSummary.totalStallEvents,
+        stallCountDelta: round2(
+          afterSummary.totalStallEvents - beforeSummary.totalStallEvents,
         ),
+        beforeTotalStallMs: beforeSummary.totalStallMs,
+        afterTotalStallMs: afterSummary.totalStallMs,
+        totalStallMsDelta: round2(
+          afterSummary.totalStallMs - beforeSummary.totalStallMs,
+        ),
+        beforeBrokenMemoCount: beforeSummary.totalBrokenMemoCount ?? 0,
+        afterBrokenMemoCount: afterSummary.totalBrokenMemoCount ?? 0,
       },
       components: componentDiffs,
     };

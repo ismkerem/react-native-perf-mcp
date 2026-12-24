@@ -152,22 +152,26 @@ initPerfCollector({
 
 ---
 
-## MCP Tool Reference (12 Tools)
+## MCP Tool Reference (16 Tools)
 
 | Tool | Inputs (defaults) | Description |
 | --- | --- | --- |
 | `ping_rn_perf` | `message?` | Verify MCP server connectivity and echo an optional message |
 | `scan_static_antipatterns` | `targetPath`, `maxFindings?` (`25`), `compact?` (`false`) | AST scan of a file or directory (max 200 files); detects React Compiler and supports `compact: true` grouping |
-| `get_perf_hotspots` | `limit?` (`10`), `interactionName?` | Return top N most expensive runtime components and JS stall totals |
+| `get_perf_hotspots` | `limit?` (`10`), `interactionName?` | Return top N most expensive runtime components, broken memoization counts, custom `perf_mark` stats, and JS stalls |
 | `take_perf_snapshot` | `name`, `resetAfter?` (`false`), `interactionName?` | Save current live telemetry summary under a named snapshot (persisted to `.rn-perf/snapshots.json`) |
 | `list_perf_snapshots` | `{}` | List all saved snapshots and their event counts |
 | `compare_perf_snapshots` | `beforeName`, `afterName`, `budget?` | Compute component & overall deltas, evaluate `PASS`/`FAIL` budget checks, and emit recommendations |
-| `clear_perf_telemetry` | `interactionName?` | Clear live render/stall events (all or one interaction) while preserving saved snapshots |
+| `compare_perf_snapshot_groups` | `beforeNames`, `afterNames`, `budget?` | Multi-run **median** comparison across snapshot groups to filter GC/emulator timing noise |
+| `clear_perf_telemetry` | `interactionName?` | Clear live render/stall/mark events (all or one interaction) while preserving saved snapshots |
 | `android_list_devices` | `{}` | List connected Android devices and emulators via `adb devices` |
 | `android_setup_reverse` | `port?` (`43127`), `serial?` | Run `adb reverse tcp:<port> tcp:<port>` so emulators/USB devices reach the local collector |
+| `android_tap` | `x`, `y`, `serial?` | Tap a coordinate via `adb shell input tap` to automate test flows |
+| `android_swipe` | `x1`, `y1`, `x2`, `y2`, `durationMs?` (`300`), `serial?` | Swipe via `adb shell input swipe` (e.g. reproduce `scroll_feed`) |
 | `android_get_perf_snapshot` | `packageName`, `serial?`, `resetGfx?` (`false`) | Run `adb shell dumpsys gfxinfo` + `meminfo` in parallel via `execFile` |
 | `android_measure_cold_start` | `packageName`, `activityName?` (`.MainActivity`), `serial?` | Force-stop app and measure `TotalTime` / `WaitTime` via `adb shell am start -W` |
 | `distill_cpu_profile` | `filePath`, `topN?` (`10`), `includeInternal?` (`false`) | Distill a Hermes/Chrome `.cpuprofile` JSON file into top self-time functions |
+| `analyze_bundle_size` | `filePath`, `topN?` (`10`) | Analyze a Metro `.map` source map or JS bundle file and list top heaviest packages |
 
 ### Default Performance Budget (`compare_perf_snapshots`)
 

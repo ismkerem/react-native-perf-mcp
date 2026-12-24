@@ -4,7 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import ts from "typescript";
-import { assertValidSerial, setupAdbReverse } from "../dist/android/adb.js";
+import {
+  assertValidSerial,
+  setupAdbReverse,
+  swipeAndroid,
+  tapAndroid,
+} from "../dist/android/adb.js";
 import {
   parseColdStart,
   parseGfxInfo,
@@ -12,6 +17,7 @@ import {
 } from "../dist/android/parsers.js";
 import { analyzeSourceFile } from "../dist/analyzer/rules.js";
 import { groupFindingsByRule, scanPath } from "../dist/analyzer/scanner.js";
+import { analyzeSourceMapData } from "../dist/bundle/analyzer.js";
 import { resolveCollectorPort } from "../dist/telemetry/httpCollector.js";
 import { TelemetryStore } from "../dist/telemetry/store.js";
 import { distillCpuProfileData } from "../dist/trace/cpuProfile.js";
@@ -278,4 +284,118 @@ test("scanPath detects React Compiler and downgrades memoization-sensitive findi
 test("setupAdbReverse rejects invalid TCP ports", async () => {
   await assert.rejects(() => setupAdbReverse(0));
   await assert.rejects(() => setupAdbReverse(70000));
+});
+
+test("store detects broken memoization and invalidated memo props", () => {
+  const store = new TelemetryStore();
+  store.ingestBatch({
+    sessionId: "m1",
+    events: [
+      {
+        type: "render",
+        timestamp: 1,
+        componentName: "Row",
+        phase: "update",
+        actualDurationMs: 6.5,
+        memoized: true,
+        changedProps: [],
+      },
+      {
+        type: "render",
+        timestamp: 2,
+        componentName: "Row",
+        phase: "update",
+        actualDurationMs: 5.5,
+        memoized: true,
+        changedProps: ["onPress"],
+      },
+    ],
+  });
+  store.takeSnapshot("b", false);
+  store.takeSnapshot("a", false);
+  const res = store.compareSnapshots("b", "a");
+  assert.equal(res.overall.afterBrokenMemoCount, 1);
+  assert.ok(
+    res.budgetResult.recommendations.some((r) =>
+      r.includes("update(s) with unchanged props"),
+    ),
+  );
+  assert.ok(
+    res.budgetResult.recommendations.some((r) =>
+      r.includes("memoization was invalidated by prop changes: onPress(1)"),
+    ),
+  );
+});
+
+test("store aggregates multi-run snapshots by median and tracks perf_mark", () => {
+  const store = new TelemetryStore();
+  const addRun = (name, durMs, markMs) => {
+    store.clearLiveEvents();
+    store.ingestBatch({
+      sessionId: name,
+      events: [
+        {
+          type: "render",
+          timestamp: 1,
+          componentName: "Feed",
+          phase: "update",
+          actualDurationMs: durMs,
+          interactionName: "scroll",
+        },
+        {
+          type: "perf_mark",
+          timestamp: 2,
+          name: "tti",
+          durationMs: markMs,
+          interactionName: "scroll",
+        },
+      ],
+    });
+    store.takeSnapshot(name, false, "scroll");
+  };
+
+  addRun("b1", 10, 400);
+  addRun("b2", 12, 420);
+  addRun("b3", 90, 900);
+  addRun("a1", 5, 250);
+  addRun("a2", 6, 260);
+  addRun("a3", 50, 800);
+
+  const cmp = store.compareSnapshotGroups(
+    ["b1", "b2", "b3"],
+    ["a1", "a2", "a3"],
+  );
+  assert.equal(cmp.aggregation, "median");
+  assert.equal(cmp.overall.beforeTotalRenderMs, 12);
+  assert.equal(cmp.overall.afterTotalRenderMs, 6);
+  assert.equal(cmp.overall.durationChangePercent, -50);
+  assert.equal(cmp.budgetResult.status, "PASS");
+  assert.deepEqual(cmp.variance.beforeRenderMsRange, [10, 90]);
+});
+
+test("adb input helpers reject invalid coordinates and durations", async () => {
+  await assert.rejects(() => tapAndroid(-1, 100));
+  await assert.rejects(() => swipeAndroid(0, 0, 100, 100, 0));
+  await assert.rejects(() => swipeAndroid(0, 0, 100, 100, 20000));
+});
+
+test("analyzeSourceMapData attributes bytes to scoped and unscoped packages", () => {
+  const result = analyzeSourceMapData(
+    {
+      version: 3,
+      sources: [
+        "src/App.tsx",
+        "node_modules/lodash/lodash.js",
+        "node_modules/@react-navigation/native/index.js",
+      ],
+      sourcesContent: ["a".repeat(100), "b".repeat(600), "c".repeat(300)],
+    },
+    "index.android.bundle.map",
+    5,
+  );
+  assert.equal(result.totalBytes, 1000);
+  assert.equal(result.topPackages[0].packageName, "lodash");
+  assert.equal(result.topPackages[0].percent, 60);
+  assert.equal(result.topPackages[1].packageName, "@react-navigation/native");
+  assert.equal(result.topPackages[2].packageName, "(app)");
 });

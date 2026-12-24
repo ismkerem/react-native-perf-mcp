@@ -109,6 +109,74 @@ export async function getAndroidPerfSnapshot(
   };
 }
 
+function assertCoord(value: number, label: string): number {
+  if (!Number.isInteger(value) || value < 0 || value > 20000) {
+    throw new Error(`Invalid ${label} coordinate: ${value}`);
+  }
+  return value;
+}
+
+export async function tapAndroid(
+  x: number,
+  y: number,
+  serial?: string,
+): Promise<{ serial: string; x: number; y: number }> {
+  const safeX = assertCoord(x, "x");
+  const safeY = assertCoord(y, "y");
+  const deviceSerial = await resolveDeviceSerial(serial);
+  await runAdb(
+    ["shell", "input", "tap", String(safeX), String(safeY)],
+    deviceSerial,
+  );
+  return { serial: deviceSerial, x: safeX, y: safeY };
+}
+
+export async function swipeAndroid(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  durationMs = 300,
+  serial?: string,
+): Promise<{
+  serial: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  durationMs: number;
+}> {
+  const sx1 = assertCoord(x1, "x1");
+  const sy1 = assertCoord(y1, "y1");
+  const sx2 = assertCoord(x2, "x2");
+  const sy2 = assertCoord(y2, "y2");
+  if (!Number.isInteger(durationMs) || durationMs < 1 || durationMs > 10000) {
+    throw new Error(`Invalid swipe durationMs: ${durationMs}`);
+  }
+  const deviceSerial = await resolveDeviceSerial(serial);
+  await runAdb(
+    [
+      "shell",
+      "input",
+      "swipe",
+      String(sx1),
+      String(sy1),
+      String(sx2),
+      String(sy2),
+      String(durationMs),
+    ],
+    deviceSerial,
+  );
+  return {
+    serial: deviceSerial,
+    x1: sx1,
+    y1: sy1,
+    x2: sx2,
+    y2: sy2,
+    durationMs,
+  };
+}
+
 export async function setupAdbReverse(
   port: number,
   serial?: string,

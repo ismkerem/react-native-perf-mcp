@@ -50,6 +50,7 @@ export interface PerfProfilerProps {
   id: string;
   children: ReactNode;
   changedProps?: string[];
+  memoized?: boolean;
   client?: TelemetryClient;
 }
 
@@ -62,10 +63,13 @@ export function PerfProfiler({
   id,
   children,
   changedProps,
+  memoized,
   client,
 }: PerfProfilerProps) {
   const changedPropsRef = useRef<string[] | undefined>(changedProps);
   changedPropsRef.current = changedProps;
+  const memoizedRef = useRef<boolean | undefined>(memoized);
+  memoizedRef.current = memoized;
 
   const onRender: ProfilerOnRenderCallback = (
     profilerId,
@@ -84,6 +88,9 @@ export function PerfProfiler({
       phase,
       actualDurationMs: safeRoundMs(actualDuration),
       baseDurationMs: safeRoundMs(baseDuration),
+      ...(memoizedRef.current !== undefined
+        ? { memoized: memoizedRef.current }
+        : {}),
       ...(latestChangedProps && latestChangedProps.length > 0
         ? { changedProps: latestChangedProps }
         : {}),

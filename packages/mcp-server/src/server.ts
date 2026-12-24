@@ -6,8 +6,11 @@ import {
   listAndroidDevices,
   measureAndroidColdStart,
   setupAdbReverse,
+  swipeAndroid,
+  tapAndroid,
 } from "./android/adb.js";
 import { groupFindingsByRule, scanPath } from "./analyzer/scanner.js";
+import { analyzeBundleFile } from "./bundle/analyzer.js";
 import { TelemetryStore } from "./telemetry/store.js";
 import { distillCpuProfileFile } from "./trace/cpuProfile.js";
 
@@ -194,6 +197,45 @@ export function createServer(store: TelemetryStore) {
   );
 
   server.registerTool(
+    "compare_perf_snapshot_groups",
+    {
+      description:
+        "Compare multiple baseline snapshots against multiple post-fix snapshots using median aggregation to filter out GC and emulator timing noise.",
+      inputSchema: z.object({
+        beforeNames: z
+          .array(z.string().min(1))
+          .min(1)
+          .describe("List of baseline snapshot names, e.g. ['b1','b2','b3']"),
+        afterNames: z
+          .array(z.string().min(1))
+          .min(1)
+          .describe("List of post-fix snapshot names, e.g. ['a1','a2','a3']"),
+        budget: PerfBudgetSchema.optional().describe(
+          "Optional performance budget thresholds",
+        ),
+      }),
+    },
+    async ({ beforeNames, afterNames, budget }) => {
+      try {
+        const diff = store.compareSnapshotGroups(
+          beforeNames,
+          afterNames,
+          budget,
+        );
+        return {
+          content: [{ type: "text", text: JSON.stringify(diff, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
     "list_perf_snapshots",
     {
       description:
@@ -286,6 +328,104 @@ export function createServer(store: TelemetryStore) {
           port ?? DEFAULT_COLLECTOR_PORT,
           serial,
         );
+        return {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "android_tap",
+    {
+      description:
+        "Tap a screen coordinate on a connected Android device/emulator via adb shell input tap to automate performance test flows.",
+      inputSchema: z.object({
+        x: z.number().int().min(0).max(20000),
+        y: z.number().int().min(0).max(20000),
+        serial: z.string().optional(),
+      }),
+    },
+    async ({ x, y, serial }) => {
+      try {
+        const result = await tapAndroid(x, y, serial);
+        return {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "android_swipe",
+    {
+      description:
+        "Perform a swipe gesture on a connected Android device/emulator via adb shell input swipe (e.g. to reproduce scroll_feed).",
+      inputSchema: z.object({
+        x1: z.number().int().min(0).max(20000),
+        y1: z.number().int().min(0).max(20000),
+        x2: z.number().int().min(0).max(20000),
+        y2: z.number().int().min(0).max(20000),
+        durationMs: z.number().int().min(1).max(10000).optional(),
+        serial: z.string().optional(),
+      }),
+    },
+    async ({ x1, y1, x2, y2, durationMs, serial }) => {
+      try {
+        const result = await swipeAndroid(
+          x1,
+          y1,
+          x2,
+          y2,
+          durationMs ?? 300,
+          serial,
+        );
+        return {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "analyze_bundle_size",
+    {
+      description:
+        "Analyze a Metro source map (.map) or JS bundle file and report total size plus top heaviest node_modules packages.",
+      inputSchema: z.object({
+        filePath: z
+          .string()
+          .describe("Absolute path to a .map source map or JS bundle file"),
+        topN: z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe("Maximum number of packages to return (default: 10)"),
+      }),
+    },
+    async ({ filePath, topN }) => {
+      try {
+        const result = await analyzeBundleFile(filePath, topN ?? 10);
         return {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
         };

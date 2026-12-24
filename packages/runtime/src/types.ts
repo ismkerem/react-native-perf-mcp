@@ -10,6 +10,7 @@ export interface RenderEvent {
   actualDurationMs: number;
   baseDurationMs?: number;
   changedProps?: string[];
+  memoized?: boolean;
   interactionName?: string;
 }
 
@@ -21,7 +22,15 @@ export interface JsStallEvent {
   interactionName?: string;
 }
 
-export type TelemetryEvent = RenderEvent | JsStallEvent;
+export interface PerfMarkEvent {
+  type: "perf_mark";
+  timestamp: number;
+  name: string;
+  durationMs: number;
+  interactionName?: string;
+}
+
+export type TelemetryEvent = RenderEvent | JsStallEvent | PerfMarkEvent;
 
 export interface TelemetryBatch {
   sessionId: string;

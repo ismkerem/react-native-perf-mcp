@@ -1,6 +1,7 @@
 export {
   DEFAULT_COLLECTOR_PORT,
   type JsStallEvent,
+  type PerfMarkEvent,
   type RenderEvent,
   type RenderPhase,
   type TelemetryBatch,
@@ -21,6 +22,12 @@ export {
   startJsStallMonitor,
   type JsStallMonitorOptions,
 } from "./jsStallMonitor.js";
+
+export {
+  clearPerfMarks,
+  markPerfEnd,
+  markPerfStart,
+} from "./marks.js";
 
 export {
   PerfProfiler,

@@ -53,6 +53,17 @@ function sanitizeEvent(event: TelemetryEvent): TelemetryEvent | null {
     };
   }
 
+  if (event.type === "perf_mark") {
+    const name = event.name.trim();
+    if (!name) return null;
+    return {
+      ...event,
+      timestamp,
+      name,
+      durationMs: sanitizeNonNegative(event.durationMs),
+    };
+  }
+
   if (!Number.isFinite(event.durationMs) || event.durationMs <= 0) {
     return null;
   }

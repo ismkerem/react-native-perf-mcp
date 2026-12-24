@@ -12,6 +12,7 @@ export const RenderEventSchema = z.object({
   actualDurationMs: z.number().nonnegative(),
   baseDurationMs: z.number().nonnegative().optional(),
   changedProps: z.array(z.string()).optional(),
+  memoized: z.boolean().optional(),
   interactionName: z.string().min(1).optional(),
 });
 
@@ -20,6 +21,14 @@ export const JsStallEventSchema = z.object({
   timestamp: z.number(),
   durationMs: z.number().positive(),
   screenName: z.string().optional(),
+  interactionName: z.string().min(1).optional(),
+});
+
+export const PerfMarkEventSchema = z.object({
+  type: z.literal("perf_mark"),
+  timestamp: z.number(),
+  name: z.string().min(1),
+  durationMs: z.number().nonnegative(),
   interactionName: z.string().min(1).optional(),
 });
 
@@ -34,6 +43,7 @@ export const PerfBudgetSchema = z.object({
 export const TelemetryEventSchema = z.discriminatedUnion("type", [
   RenderEventSchema,
   JsStallEventSchema,
+  PerfMarkEventSchema,
 ]);
 
 export const TelemetryBatchSchema = z.object({
@@ -45,6 +55,7 @@ export const TelemetryBatchSchema = z.object({
 export type RenderPhase = z.infer<typeof RenderPhaseSchema>;
 export type RenderEvent = z.infer<typeof RenderEventSchema>;
 export type JsStallEvent = z.infer<typeof JsStallEventSchema>;
+export type PerfMarkEvent = z.infer<typeof PerfMarkEventSchema>;
 export type PerfBudget = z.infer<typeof PerfBudgetSchema>;
 export type TelemetryEvent = z.infer<typeof TelemetryEventSchema>;
 export type TelemetryBatch = z.infer<typeof TelemetryBatchSchema>;
