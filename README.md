@@ -218,6 +218,28 @@ initPerfCollector({
 | `check_memory_leak` | `samples` (`>= 3`) | Analyze memory trend across open/close cycles (`LIKELY_LEAK` / `MONITOR` / `STABLE`) |
 | `android_leak_cycle` | `packageName`, `openX`, `openY`, `cycles?` (`5`), `settleMs?` (`800`), `triggerTrimMemory?` (`true`), `serial?` | Automate open/back cycles with `am send-trim-memory`, sample `meminfo`, and return a leak verdict |
 
+### Built-in MCP Prompts (3 Prompts)
+
+Even without installing `skills/rn-performance/SKILL.md`, any MCP client can invoke these built-in prompts directly:
+
+| Prompt | Arguments | Purpose |
+| --- | --- | --- |
+| `rn_perf_audit` | `targetPath?`, `packageName?`, `interactionName?` | Run the closed-loop Measure → Diagnose → Fix → Verify audit without speculative memoization |
+| `rn_pr_perf_check` | `repoPath`, `baseRef?` | Low-token PR gate combining `scan_git_diff` and `scan_secrets_exposure` |
+| `rn_leak_hunt` | `packageName`, `openX?`, `openY?` | Automate Android open/close cycles via `android_leak_cycle` and diagnose memory leaks |
+
+### Standalone CLI / CI Mode
+
+The same binary can run without an LLM in GitHub Actions or pre-commit hooks:
+
+```bash
+# Scan only git-changed files and fail CI on high-severity findings or exposed secrets
+node packages/mcp-server/dist/stdio.js scan . --diff --secrets --fail-on high
+
+# Emit compact JSON for custom CI scripts
+node packages/mcp-server/dist/stdio.js scan ./src --json --fail-on medium
+```
+
 ### Default Performance Budget (`compare_perf_snapshots`)
 
 | Field | Default | Meaning |

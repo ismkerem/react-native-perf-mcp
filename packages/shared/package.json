@@ -1,6 +1,17 @@
 {
   "name": "@react-native-perf-mcp/shared",
   "version": "0.1.0",
+  "description": "Shared Zod schemas and TypeScript contracts for react-native-perf-mcp.",
+  "license": "MIT",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ismkerem/react-native-perf-mcp.git",
+    "directory": "packages/shared"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

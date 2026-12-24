@@ -27,6 +27,7 @@ import { parseGitDiffFileList } from "../dist/analyzer/gitDiff.js";
 import { analyzeSourceFile } from "../dist/analyzer/rules.js";
 import { groupFindingsByRule, scanPath } from "../dist/analyzer/scanner.js";
 import { analyzeSourceMapData } from "../dist/bundle/analyzer.js";
+import { parseCliArgs } from "../dist/cli.js";
 import { scanTextForSecrets } from "../dist/security/secrets.js";
 import { resolveCollectorPort } from "../dist/telemetry/httpCollector.js";
 import { TelemetryStore } from "../dist/telemetry/store.js";
@@ -703,6 +704,22 @@ test("MCP stdio server completes initialize, tools/list (23 tools), and ping_rn_
     });
     const text = pingRes.result?.content?.[0]?.text ?? "";
     assert.match(text, /e2e-ok/);
+
+    const promptsRes = await sendRequest(4, "prompts/list", {});
+    const promptNames = (promptsRes.result?.prompts ?? []).map((p) => p.name);
+    assert.deepEqual(promptNames.sort(), [
+      "rn_leak_hunt",
+      "rn_perf_audit",
+      "rn_pr_perf_check",
+    ]);
+
+    const promptGetRes = await sendRequest(5, "prompts/get", {
+      name: "rn_perf_audit",
+      arguments: { targetPath: "src/Feed.tsx", interactionName: "scroll_feed" },
+    });
+    const promptText = promptGetRes.result?.messages?.[0]?.content?.text ?? "";
+    assert.match(promptText, /src\/Feed\.tsx/);
+    assert.match(promptText, /scroll_feed/);
   } finally {
     child.stdin.end();
     await new Promise((resolve) => {
@@ -715,6 +732,60 @@ test("MCP stdio server completes initialize, tools/list (23 tools), and ping_rn_
         resolve();
       });
     });
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI parseCliArgs and standalone scan --fail-on work end-to-end", async () => {
+  assert.equal(parseCliArgs(["--help"]).command, "help");
+  assert.deepEqual(
+    parseCliArgs(["scan", "./src", "--diff", "--base", "main", "--secrets", "--fail-on", "high", "--json"]),
+    {
+      command: "scan",
+      targetPath: "./src",
+      diff: true,
+      baseRef: "main",
+      secrets: true,
+      failOn: "high",
+      json: true,
+    },
+  );
+  assert.throws(() => parseCliArgs(["scan", "--fail-on", "critical"]));
+  assert.throws(() => parseCliArgs(["unknown"]));
+
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const stdioEntry = path.resolve(testDir, "../dist/stdio.js");
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "rn-perf-cli-e2e-"));
+  try {
+    writeFileSync(
+      path.join(tmpDir, "BadScreen.tsx"),
+      `export function Bad({ items }) {
+        return <ScrollView>{items.map(i => <Text key={i}>{i}</Text>)}</ScrollView>;
+      }`,
+      "utf8",
+    );
+
+    const runScan = (args) =>
+      new Promise((resolve) => {
+        const proc = spawn(process.execPath, [stdioEntry, ...args], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        proc.stdout.setEncoding("utf8");
+        proc.stdout.on("data", (d) => {
+          stdout += d;
+        });
+        proc.once("exit", (code) => resolve({ code, stdout }));
+      });
+
+    const failRun = await runScan(["scan", tmpDir, "--fail-on", "high", "--json"]);
+    assert.equal(failRun.code, 1);
+    const parsed = JSON.parse(failRun.stdout);
+    assert.equal(parsed.summary.high, 1);
+
+    const passRun = await runScan(["scan", tmpDir, "--json"]);
+    assert.equal(passRun.code, 0);
+  } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -883,5 +883,121 @@ export function createServer(store: TelemetryStore) {
     },
   );
 
+  server.registerPrompt(
+    "rn_perf_audit",
+    {
+      title: "React Native Performance Audit (Measure -> Diagnose -> Fix -> Verify)",
+      description:
+        "Evidence-driven React Native performance workflow that prevents blind memoization and enforces before/after budget verification.",
+      argsSchema: z.object({
+        targetPath: z
+          .string()
+          .optional()
+          .describe("Optional file or directory to scan"),
+        packageName: z
+          .string()
+          .optional()
+          .describe("Optional Android applicationId for live adb metrics"),
+        interactionName: z
+          .string()
+          .optional()
+          .describe("Optional interaction tag (e.g. scroll_feed)"),
+      }),
+    },
+    ({ targetPath, packageName, interactionName }) => ({
+      messages: [
+        {
+          role: "user" as const,
+          content: {
+            type: "text" as const,
+            text: [
+              "Run an evidence-driven React Native performance audit following Measure -> Diagnose -> Fix -> Verify:",
+              "1. Do NOT add speculative useMemo/useCallback/React.memo without runtime proof.",
+              targetPath
+                ? `2. Run scan_static_antipatterns(targetPath: "${targetPath}", compact: true) and check reactCompiler.enabled.`
+                : "2. Run scan_static_antipatterns(compact: true) on the target screen/module and check reactCompiler.enabled.",
+              packageName
+                ? `3. On Android (${packageName}), capture baseline metrics via android_measure_cold_start and android_stress_scroll, or correlate_js_and_android.`
+                : "3. Capture baseline live telemetry via get_perf_hotspots and take_perf_snapshot(name: 'before', resetAfter: true).",
+              interactionName
+                ? `4. Scope live telemetry and snapshots to interactionName: "${interactionName}".`
+                : "4. Scope live telemetry to a consistent interactionName if available.",
+              "5. Apply minimal targeted fixes based on evidence, re-run the same flow, capture 'after', and verify PASS/FAIL with compare_perf_snapshots (or compare_perf_snapshot_groups).",
+            ].join("\n"),
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    "rn_pr_perf_check",
+    {
+      title: "React Native PR Performance & Secrets Gate",
+      description:
+        "Low-token PR review scanning only changed git files for performance anti-patterns and exposed client secrets.",
+      argsSchema: z.object({
+        repoPath: z.string().describe("Absolute path to the git repository"),
+        baseRef: z
+          .string()
+          .optional()
+          .describe("Optional git base ref (e.g. origin/main)"),
+      }),
+    },
+    ({ repoPath, baseRef }) => ({
+      messages: [
+        {
+          role: "user" as const,
+          content: {
+            type: "text" as const,
+            text: [
+              `Review the pending React Native changes in "${repoPath}" for performance and secret regressions:`,
+              baseRef
+                ? `1. Run scan_git_diff(repoPath: "${repoPath}", baseRef: "${baseRef}", compact: true).`
+                : `1. Run scan_git_diff(repoPath: "${repoPath}", compact: true).`,
+              `2. Run scan_secrets_exposure(targetPath: "${repoPath}").`,
+              "3. Respect reactCompiler.enabled (do not flag redundant memoization when enabled).",
+              "4. Summarize high/medium findings with concrete, minimal fix suggestions.",
+            ].join("\n"),
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    "rn_leak_hunt",
+    {
+      title: "Android Memory Leak Hunt",
+      description:
+        "Automate repeated open/close screen cycles on Android and classify PSS memory growth.",
+      argsSchema: z.object({
+        packageName: z
+          .string()
+          .describe("Android applicationId (e.g. com.example.app)"),
+        openX: z.string().optional().describe("Optional tap X coordinate"),
+        openY: z.string().optional().describe("Optional tap Y coordinate"),
+      }),
+    },
+    ({ packageName, openX, openY }) => ({
+      messages: [
+        {
+          role: "user" as const,
+          content: {
+            type: "text" as const,
+            text: [
+              `Investigate potential memory leaks in Android app "${packageName}":`,
+              openX && openY
+                ? `1. Run android_leak_cycle(packageName: "${packageName}", openX: ${openX}, openY: ${openY}, cycles: 5).`
+                : `1. Verify the device with android_list_devices, identify the screen navigation target coordinates, and run android_leak_cycle(packageName: "${packageName}", cycles: 5).`,
+              "2. Inspect the returned analyzeMemoryTrend verdict (LIKELY_LEAK / MONITOR / STABLE) and heap deltas.",
+              "3. If LIKELY_LEAK, run scan_static_antipatterns(compact: true) to check use-effect-missing-cleanup and retained listeners/timers.",
+            ].join("\n"),
+          },
+        },
+      ],
+    }),
+  );
+
   return server;
 }

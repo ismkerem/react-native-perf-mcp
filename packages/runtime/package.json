@@ -1,6 +1,24 @@
 {
   "name": "@react-native-perf-mcp/runtime",
   "version": "0.1.0",
+  "description": "Zero-native, __DEV__-only React Native runtime telemetry collector for react-native-perf-mcp.",
+  "license": "MIT",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ismkerem/react-native-perf-mcp.git",
+    "directory": "packages/runtime"
+  },
+  "keywords": [
+    "react-native",
+    "performance",
+    "profiler",
+    "telemetry",
+    "mcp"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
