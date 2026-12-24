@@ -1,0 +1,12 @@
+{
+  "name": "react-native-perf-mcp-monorepo",
+  "private": true,
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}

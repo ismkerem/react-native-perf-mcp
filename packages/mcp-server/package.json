@@ -1,0 +1,20 @@
+{
+  "name": "@react-native-perf-mcp/mcp-server",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/stdio.ts",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@react-native-perf-mcp/shared": "workspace:*",
+    "typescript": "^5.9.3",
+    "zod": "^4.6.7"
+  }
+}
