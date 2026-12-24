@@ -1,4 +1,5 @@
 .agents/mcp_config.json
+.rn-perf/
 .env
 .env.*
 !.env.example

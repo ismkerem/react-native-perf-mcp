@@ -1,11 +1,15 @@
 #!/usr/bin/env node
+import path from "node:path";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createServer } from "./server.js";
 import { startHttpCollector } from "./telemetry/httpCollector.js";
 import { TelemetryStore } from "./telemetry/store.js";
 
 async function main() {
-  const store = new TelemetryStore();
+  const persistPath =
+    process.env.RN_PERF_SNAPSHOT_FILE?.trim() ||
+    path.join(process.cwd(), ".rn-perf", "snapshots.json");
+  const store = new TelemetryStore({ persistPath });
   const collector = startHttpCollector(store);
 
   const shutdown = () => {

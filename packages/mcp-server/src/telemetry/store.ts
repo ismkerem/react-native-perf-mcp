@@ -1,9 +1,21 @@
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
 import type {
   JsStallEvent,
   PerfBudget,
   RenderEvent,
   TelemetryBatch,
 } from "@react-native-perf-mcp/shared";
+
+export interface TelemetryStoreOptions {
+  persistPath?: string;
+}
 
 const MAX_EVENTS = 5000;
 const MAX_SNAPSHOTS = 100;
@@ -284,6 +296,58 @@ export class TelemetryStore {
   private renderEvents: RenderEvent[] = [];
   private stallEvents: JsStallEvent[] = [];
   private snapshots = new Map<string, PerfSnapshot>();
+  private readonly persistPath?: string;
+
+  constructor(options: TelemetryStoreOptions = {}) {
+    this.persistPath = options.persistPath;
+    if (this.persistPath) {
+      this.loadSnapshotsFromDisk();
+    }
+  }
+
+  private loadSnapshotsFromDisk(): void {
+    if (!this.persistPath || !existsSync(this.persistPath)) return;
+    try {
+      const raw = readFileSync(this.persistPath, "utf8");
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return;
+      for (const item of parsed) {
+        if (
+          item &&
+          typeof item === "object" &&
+          "name" in item &&
+          "summary" in item &&
+          typeof item.name === "string" &&
+          item.summary &&
+          typeof item.summary === "object"
+        ) {
+          this.snapshots.set(item.name, item as PerfSnapshot);
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(
+        `[rn-perf-mcp] Failed to load snapshots from ${this.persistPath}: ${message}`,
+      );
+    }
+  }
+
+  private saveSnapshotsToDisk(): void {
+    if (!this.persistPath) return;
+    try {
+      const dir = path.dirname(this.persistPath);
+      mkdirSync(dir, { recursive: true });
+      const tmpPath = `${this.persistPath}.${process.pid}.tmp`;
+      const payload = JSON.stringify([...this.snapshots.values()], null, 2);
+      writeFileSync(tmpPath, payload, "utf8");
+      renameSync(tmpPath, this.persistPath);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(
+        `[rn-perf-mcp] Failed to persist snapshots to ${this.persistPath}: ${message}`,
+      );
+    }
+  }
 
   ingestBatch(batch: TelemetryBatch): { accepted: number } {
     for (const event of batch.events) {
@@ -468,6 +532,7 @@ export class TelemetryStore {
       }
     }
     this.snapshots.set(name, snapshot);
+    this.saveSnapshotsToDisk();
     if (resetAfter) {
       this.clearLiveEvents(interactionName);
     }

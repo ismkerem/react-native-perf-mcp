@@ -109,6 +109,19 @@ export async function getAndroidPerfSnapshot(
   };
 }
 
+export async function setupAdbReverse(
+  port: number,
+  serial?: string,
+): Promise<{ serial: string; port: number; output: string }> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid TCP port for adb reverse: ${port}`);
+  }
+  const deviceSerial = await resolveDeviceSerial(serial);
+  const spec = `tcp:${port}`;
+  const output = await runAdb(["reverse", spec, spec], deviceSerial);
+  return { serial: deviceSerial, port, output: output.trim() };
+}
+
 export async function measureAndroidColdStart(
   packageName: string,
   activityName = ".MainActivity",

@@ -1,3 +1,5 @@
+import type { ReactCompilerInfo } from "./compiler.js";
+
 export type Severity = "high" | "medium" | "low";
 
 export interface PerfFinding {
@@ -24,6 +26,7 @@ export interface ScanResult {
   scannedFiles: number;
   skippedFiles: number;
   truncated: boolean;
+  reactCompiler: ReactCompilerInfo;
   summary: {
     total: number;
     high: number;

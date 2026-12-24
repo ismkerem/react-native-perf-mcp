@@ -1,10 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { PerfBudgetSchema } from "@react-native-perf-mcp/shared";
+import { DEFAULT_COLLECTOR_PORT, PerfBudgetSchema } from "@react-native-perf-mcp/shared";
 import { z } from "zod";
 import {
   getAndroidPerfSnapshot,
   listAndroidDevices,
   measureAndroidColdStart,
+  setupAdbReverse,
 } from "./android/adb.js";
 import { groupFindingsByRule, scanPath } from "./analyzer/scanner.js";
 import { TelemetryStore } from "./telemetry/store.js";
@@ -72,6 +73,7 @@ export function createServer(store: TelemetryStore) {
               scannedFiles: result.scannedFiles,
               skippedFiles: result.skippedFiles,
               truncated: result.truncated,
+              reactCompiler: result.reactCompiler,
               summary: result.summary,
               groupedFindings: groupFindingsByRule(result.findings),
             }
@@ -248,6 +250,44 @@ export function createServer(store: TelemetryStore) {
         const devices = await listAndroidDevices();
         return {
           content: [{ type: "text", text: JSON.stringify({ devices }, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "android_setup_reverse",
+    {
+      description:
+        "Forward a TCP port from an Android emulator/USB device back to localhost via adb reverse so __DEV__ runtime telemetry reaches the MCP HTTP collector.",
+      inputSchema: z.object({
+        port: z
+          .number()
+          .int()
+          .min(1)
+          .max(65535)
+          .optional()
+          .describe(`TCP port to reverse (default: ${DEFAULT_COLLECTOR_PORT})`),
+        serial: z
+          .string()
+          .optional()
+          .describe("Optional adb device serial if multiple devices are attached"),
+      }),
+    },
+    async ({ port, serial }) => {
+      try {
+        const result = await setupAdbReverse(
+          port ?? DEFAULT_COLLECTOR_PORT,
+          serial,
+        );
+        return {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

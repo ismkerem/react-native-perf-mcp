@@ -1,6 +1,7 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import ts from "typescript";
+import { detectReactCompiler } from "./compiler.js";
 import { analyzeSourceFile } from "./rules.js";
 import type {
   GroupedFinding,
@@ -125,6 +126,26 @@ export function groupFindingsByRule(findings: PerfFinding[]): GroupedFinding[] {
   );
 }
 
+const COMPILER_HANDLED_RULES = new Set([
+  "flatlist-inline-render-item",
+  "context-provider-inline-value",
+  "inline-object-style-prop",
+]);
+
+function applyReactCompilerAdjustments(findings: PerfFinding[]): PerfFinding[] {
+  return findings.map((finding) => {
+    if (!COMPILER_HANDLED_RULES.has(finding.rule)) {
+      return finding;
+    }
+    return {
+      ...finding,
+      severity: "low",
+      suggestion:
+        "React Compiler appears enabled in this project; verify whether manual memoization is actually needed before adding useMemo/useCallback.",
+    };
+  });
+}
+
 export async function scanPath(targetPath: string): Promise<ScanResult> {
   const resolved = path.resolve(targetPath);
   const info = await stat(resolved);
@@ -145,7 +166,8 @@ export async function scanPath(targetPath: string): Promise<ScanResult> {
     truncated = await collectFiles(resolved, files);
   }
 
-  const findings: PerfFinding[] = [];
+  const reactCompiler = await detectReactCompiler(baseDir);
+  let findings: PerfFinding[] = [];
   let skippedFiles = 0;
 
   for (const filePath of files) {
@@ -168,6 +190,10 @@ export async function scanPath(targetPath: string): Promise<ScanResult> {
     findings.push(...analyzeSourceFile(sourceFile, displayPath));
   }
 
+  if (reactCompiler.enabled) {
+    findings = applyReactCompilerAdjustments(findings);
+  }
+
   findings.sort(
     (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity],
   );
@@ -184,6 +210,7 @@ export async function scanPath(targetPath: string): Promise<ScanResult> {
     scannedFiles: files.length - skippedFiles,
     skippedFiles,
     truncated,
+    reactCompiler,
     summary,
     findings,
   };

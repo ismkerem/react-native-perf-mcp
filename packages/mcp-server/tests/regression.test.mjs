@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import ts from "typescript";
-import { assertValidSerial } from "../dist/android/adb.js";
+import { assertValidSerial, setupAdbReverse } from "../dist/android/adb.js";
 import {
   parseColdStart,
   parseGfxInfo,
   parseMemInfo,
 } from "../dist/android/parsers.js";
 import { analyzeSourceFile } from "../dist/analyzer/rules.js";
-import { groupFindingsByRule } from "../dist/analyzer/scanner.js";
+import { groupFindingsByRule, scanPath } from "../dist/analyzer/scanner.js";
 import { resolveCollectorPort } from "../dist/telemetry/httpCollector.js";
 import { TelemetryStore } from "../dist/telemetry/store.js";
 import { distillCpuProfileData } from "../dist/trace/cpuProfile.js";
@@ -210,4 +213,69 @@ test("cpuProfile strips Metro query strings and tracks filtered time", () => {
   assert.equal(result.filteredTimeMs, 4);
   assert.equal(result.filteredTimePercent, 40);
   assert.equal(result.topFunctions[0].location, "index.bundle:10");
+});
+
+test("TelemetryStore persists snapshots across restarts", () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "rn-perf-snap-"));
+  const snapFile = path.join(tmpDir, "snapshots.json");
+  try {
+    const store1 = new TelemetryStore({ persistPath: snapFile });
+    store1.ingestBatch({
+      sessionId: "p1",
+      events: [
+        {
+          type: "render",
+          timestamp: 1,
+          componentName: "Feed",
+          phase: "update",
+          actualDurationMs: 11.5,
+          interactionName: "scroll_feed",
+        },
+      ],
+    });
+    store1.takeSnapshot("before", true, "scroll_feed");
+
+    const store2 = new TelemetryStore({ persistPath: snapFile });
+    const list = store2.listSnapshots();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].name, "before");
+    assert.equal(list[0].interactionName, "scroll_feed");
+    assert.equal(list[0].totalRenderEvents, 1);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("scanPath detects React Compiler and downgrades memoization-sensitive findings", async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "rn-perf-compiler-"));
+  try {
+    writeFileSync(
+      path.join(tmpDir, "app.json"),
+      JSON.stringify({ expo: { experiments: { reactCompiler: true } } }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(tmpDir, "Screen.tsx"),
+      `export function Screen({ items }) {
+        return <FlatList data={items} renderItem={({ item }) => <Text>{item}</Text>} />;
+      }`,
+      "utf8",
+    );
+
+    const result = await scanPath(tmpDir);
+    assert.equal(result.reactCompiler.enabled, true);
+    const renderItemFinding = result.findings.find(
+      (f) => f.rule === "flatlist-inline-render-item",
+    );
+    assert.ok(renderItemFinding);
+    assert.equal(renderItemFinding.severity, "low");
+    assert.match(renderItemFinding.suggestion, /React Compiler/);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("setupAdbReverse rejects invalid TCP ports", async () => {
+  await assert.rejects(() => setupAdbReverse(0));
+  await assert.rejects(() => setupAdbReverse(70000));
 });
