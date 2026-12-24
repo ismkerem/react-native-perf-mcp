@@ -1,8 +1,12 @@
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createServer } from "./server.js";
+import { startHttpCollector } from "./telemetry/httpCollector.js";
+import { TelemetryStore } from "./telemetry/store.js";
 
 async function main() {
-  await serveStdio(() => createServer());
+  const store = new TelemetryStore();
+  startHttpCollector(store);
+  await serveStdio(() => createServer(store));
 }
 
 main().catch((err) => {

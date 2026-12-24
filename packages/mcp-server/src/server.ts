@@ -1,8 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { PerfBudgetSchema } from "@react-native-perf-mcp/shared";
 import { z } from "zod";
 import { scanPath } from "./analyzer/scanner.js";
+import { TelemetryStore } from "./telemetry/store.js";
 
-export function createServer() {
+export function createServer(store: TelemetryStore) {
   const server = new McpServer({
     name: "react-native-perf-mcp",
     version: "0.1.0",
@@ -20,23 +22,21 @@ export function createServer() {
           .describe("Optional test message to echo back"),
       }),
     },
-    async ({ message }) => {
-      return {
-        content: [
-          {
-            type: "text",
-            text: `rn-perf-mcp is alive!${message ? ` Echo: ${message}` : ""}`,
-          },
-        ],
-      };
-    },
+    async ({ message }) => ({
+      content: [
+        {
+          type: "text",
+          text: `rn-perf-mcp is alive!${message ? ` Echo: ${message}` : ""}`,
+        },
+      ],
+    }),
   );
 
   server.registerTool(
     "scan_static_antipatterns",
     {
       description:
-        "Scan a React Native file or directory using the TypeScript AST for common static performance anti-patterns (FlatList inline renderItem, missing keyExtractor, ScrollView with .map(), inline Context.Provider value, unscoped Zustand store hooks, inline style objects). Treat findings as investigation leads, not proof of runtime slowness.",
+        "Scan a React Native file or directory using the TypeScript AST for common static performance anti-patterns. Treat findings as investigation leads, not proof of runtime slowness.",
       inputSchema: z.object({
         targetPath: z
           .string()
@@ -59,27 +59,129 @@ export function createServer() {
           returnedFindings: Math.min(result.findings.length, limit),
           findings: result.findings.slice(0, limit),
         };
-
         return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(payload, null, 2),
-            },
-          ],
+          content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         return {
           isError: true,
-          content: [
-            {
-              type: "text",
-              text: `Failed to scan path: ${message}`,
-            },
-          ],
+          content: [{ type: "text", text: `Failed to scan path: ${message}` }],
         };
       }
+    },
+  );
+
+  server.registerTool(
+    "get_perf_hotspots",
+    {
+      description:
+        "Return the top N most expensive React Native components and JS thread stalls collected at runtime.",
+      inputSchema: z.object({
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe("Maximum number of components to return (default: 10)"),
+        interactionName: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional interaction tag to filter telemetry events"),
+      }),
+    },
+    async ({ limit, interactionName }) => ({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            store.getHotspots(limit ?? 10, interactionName),
+            null,
+            2,
+          ),
+        },
+      ],
+    }),
+  );
+
+  server.registerTool(
+    "take_perf_snapshot",
+    {
+      description:
+        "Save the current runtime performance summary under a named snapshot (e.g., 'before' or 'after') for later comparison.",
+      inputSchema: z.object({
+        name: z
+          .string()
+          .min(1)
+          .describe("Snapshot name, e.g. 'before' or 'after'"),
+        resetAfter: z
+          .boolean()
+          .optional()
+          .describe(
+            "Clear live telemetry buffer right after saving the snapshot",
+          ),
+        interactionName: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional interaction tag to scope this snapshot"),
+      }),
+    },
+    async ({ name, resetAfter, interactionName }) => {
+      const snapshot = store.takeSnapshot(
+        name,
+        resetAfter ?? false,
+        interactionName,
+      );
+      return {
+        content: [{ type: "text", text: JSON.stringify(snapshot, null, 2) }],
+      };
+    },
+  );
+
+  server.registerTool(
+    "compare_perf_snapshots",
+    {
+      description:
+        "Compare two named runtime performance snapshots (before vs after) and evaluate a PASS/FAIL performance budget gate with actionable recommendations.",
+      inputSchema: z.object({
+        beforeName: z.string().min(1).describe("Baseline snapshot name"),
+        afterName: z.string().min(1).describe("Post-fix snapshot name"),
+        budget: PerfBudgetSchema.optional().describe(
+          "Optional performance budget thresholds (defaults: maxAvgRenderMs=16.6, maxStallMs=50, maxRenderRegressionPercent=10, maxDurationRegressionPercent=10)",
+        ),
+      }),
+    },
+    async ({ beforeName, afterName, budget }) => {
+      try {
+        const diff = store.compareSnapshots(beforeName, afterName, budget);
+        return {
+          content: [{ type: "text", text: JSON.stringify(diff, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "clear_perf_telemetry",
+    {
+      description:
+        "Clear live runtime render and JS stall events while keeping saved snapshots intact.",
+      inputSchema: z.object({}),
+    },
+    async () => {
+      store.clearLiveEvents();
+      return {
+        content: [{ type: "text", text: "Live telemetry buffer cleared." }],
+      };
     },
   );
 

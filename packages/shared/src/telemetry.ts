@@ -12,6 +12,7 @@ export const RenderEventSchema = z.object({
   actualDurationMs: z.number().nonnegative(),
   baseDurationMs: z.number().nonnegative().optional(),
   changedProps: z.array(z.string()).optional(),
+  interactionName: z.string().min(1).optional(),
 });
 
 export const JsStallEventSchema = z.object({
@@ -19,6 +20,15 @@ export const JsStallEventSchema = z.object({
   timestamp: z.number(),
   durationMs: z.number().positive(),
   screenName: z.string().optional(),
+  interactionName: z.string().min(1).optional(),
+});
+
+export const PerfBudgetSchema = z.object({
+  maxAvgRenderMs: z.number().positive().optional(),
+  maxStallMs: z.number().positive().optional(),
+  maxRenderRegressionPercent: z.number().nonnegative().optional(),
+  maxDurationRegressionPercent: z.number().nonnegative().optional(),
+  maxTotalRenders: z.number().int().positive().optional(),
 });
 
 export const TelemetryEventSchema = z.discriminatedUnion("type", [
@@ -35,5 +45,6 @@ export const TelemetryBatchSchema = z.object({
 export type RenderPhase = z.infer<typeof RenderPhaseSchema>;
 export type RenderEvent = z.infer<typeof RenderEventSchema>;
 export type JsStallEvent = z.infer<typeof JsStallEventSchema>;
+export type PerfBudget = z.infer<typeof PerfBudgetSchema>;
 export type TelemetryEvent = z.infer<typeof TelemetryEventSchema>;
 export type TelemetryBatch = z.infer<typeof TelemetryBatchSchema>;
