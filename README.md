@@ -147,7 +147,7 @@ import {
   setActiveInteraction,
   startJsStallMonitor,
   usePropDiffTracker,
-} from "@ismkerem/react-native-perf-mcp-runtime";
+} from "react-native-perf-mcp-runtime";
 
 initPerfCollector({
   appName: "com.example.app", // Match the Android applicationId for correlate_js_and_android.
@@ -321,7 +321,7 @@ The MCP server runs an embedded HTTP server on `http://127.0.0.1:43127` (configu
 pnpm install
 pnpm -r build
 pnpm -r typecheck
-pnpm --filter @ismkerem/react-native-perf-mcp test
+pnpm --filter react-native-perf-mcp test
 ```
 
 ---

@@ -1,5 +1,5 @@
 {
-  "name": "@ismkerem/react-native-perf-mcp-runtime",
+  "name": "react-native-perf-mcp-runtime",
   "version": "0.1.0-alpha.0",
   "description": "Zero-native, __DEV__-only React Native runtime telemetry collector for react-native-perf-mcp.",
   "license": "MIT",

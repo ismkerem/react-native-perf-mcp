@@ -13,7 +13,7 @@ import type {
   PerfMarkEvent,
   RenderEvent,
   TelemetryBatch,
-} from "@ismkerem/react-native-perf-mcp-shared";
+} from "react-native-perf-mcp-shared";
 
 const MAX_EVENTS = 5000;
 const MAX_SNAPSHOTS = 100;
