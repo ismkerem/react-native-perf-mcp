@@ -20,6 +20,7 @@ import {
   parseMemInfo,
   parseWmSize,
 } from "../dist/android/parsers.js";
+import { parseGitDiffFileList } from "../dist/analyzer/gitDiff.js";
 import { analyzeSourceFile } from "../dist/analyzer/rules.js";
 import { groupFindingsByRule, scanPath } from "../dist/analyzer/scanner.js";
 import { analyzeSourceMapData } from "../dist/bundle/analyzer.js";
@@ -545,4 +546,19 @@ test("AST rules detect useEffect missing cleanup and jsx-prop-spreading", () => 
     findings.filter((f) => f.rule === "jsx-prop-spreading").length,
     1,
   );
+});
+
+test("parseGitDiffFileList filters to unique scannable JS/TS files", () => {
+  const output = [
+    "src/Screen.tsx",
+    "src/Screen.tsx",
+    "README.md",
+    "types/env.d.ts",
+    "dist/index.bundle.js",
+    "src\\utils\\format.ts",
+  ].join("\n");
+  assert.deepEqual(parseGitDiffFileList(output), [
+    "src/Screen.tsx",
+    "src/utils/format.ts",
+  ]);
 });

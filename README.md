@@ -152,12 +152,13 @@ initPerfCollector({
 
 ---
 
-## MCP Tool Reference (20 Tools)
+## MCP Tool Reference (21 Tools)
 
 | Tool | Inputs (defaults) | Description |
 | --- | --- | --- |
 | `ping_rn_perf` | `message?` | Verify MCP server connectivity and echo an optional message |
 | `scan_static_antipatterns` | `targetPath`, `maxFindings?` (`25`), `compact?` (`false`) | AST scan of a file or directory (max 200 files); detects React Compiler and supports `compact: true` grouping |
+| `scan_git_diff` | `repoPath`, `baseRef?`, `compact?` (`true`) | Scan only changed/untracked JS/TS files in a git repo for low-token PR & pre-commit checks |
 | `get_perf_hotspots` | `limit?` (`10`), `interactionName?` | Return top N most expensive runtime components, broken memoization counts, custom `perf_mark` stats, and JS stalls |
 | `take_perf_snapshot` | `name`, `resetAfter?` (`false`), `interactionName?` | Save current live telemetry summary under a named snapshot (persisted to `.rn-perf/snapshots.json`) |
 | `list_perf_snapshots` | `{}` | List all saved snapshots and their event counts |

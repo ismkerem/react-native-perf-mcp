@@ -12,6 +12,7 @@ import {
 } from "./android/adb.js";
 import { correlateJsAndAndroid } from "./analysis/correlator.js";
 import { analyzeMemoryTrend } from "./analysis/memoryLeak.js";
+import { scanGitDiff } from "./analyzer/gitDiff.js";
 import { groupFindingsByRule, scanPath } from "./analyzer/scanner.js";
 import { analyzeBundleFile } from "./bundle/analyzer.js";
 import { scanSecretsInPath } from "./security/secrets.js";
@@ -97,6 +98,41 @@ export function createServer(store: TelemetryStore) {
         return {
           isError: true,
           content: [{ type: "text", text: `Failed to scan path: ${message}` }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "scan_git_diff",
+    {
+      description:
+        "Scan only React Native source files changed in the current git diff (plus untracked files) to keep PR and pre-commit reviews fast and low-token.",
+      inputSchema: z.object({
+        repoPath: z
+          .string()
+          .describe("Absolute path to the target git repository"),
+        baseRef: z
+          .string()
+          .optional()
+          .describe("Optional git base ref to diff against, e.g. main or HEAD~1"),
+        compact: z
+          .boolean()
+          .optional()
+          .describe("Group repeated findings by rule (default: true)"),
+      }),
+    },
+    async ({ repoPath, baseRef, compact }) => {
+      try {
+        const result = await scanGitDiff(repoPath, baseRef, compact ?? true);
+        return {
+          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
         };
       }
     },
